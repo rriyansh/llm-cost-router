@@ -1,49 +1,106 @@
-export type Complexity = "low" | "medium" | "high";
+import numpy as np
 
-export interface RouteRequest {
-  prompt: string;
-  complexity?: Complexity;
-  maxCostUsd?: number;
-  latencySensitive?: boolean;
-}
+SIMPLE_EXAMPLES = [
+    "What is the capital of France?",
+    "Who wrote Romeo and Juliet?",
+    "Translate hello to Spanish",
+    "What is 12 plus 30?",
+    "Define the word photosynthesis",
+    "What day comes after Monday?",
+    "Give me a synonym for happy",
+    "Hi, how are you?",
+]
 
-export interface RouteDecision {
-  model: "small-fast" | "balanced" | "reasoning";
-  reason: string;
-  estimatedCostUsd: number;
-}
+COMPLEX_EXAMPLES = [
+    "Explain step by step how to design a scalable microservices architecture",
+    "Compare the trade-offs between SQL and NoSQL databases for a large e-commerce platform",
+    "Analyze the causes of the 2008 financial crisis and evaluate the policy responses",
+    "Write and optimize an algorithm to find the shortest path in a weighted graph",
+    "Debug this code and explain why the recursion causes a stack overflow",
+    "Prove that the square root of 2 is irrational",
+    "Create a detailed strategy to migrate a monolith application to the cloud",
+    "Derive the time complexity of merge sort and justify each step",
+]
 
-const PRICING = {
-  "small-fast": 0.002,
-  balanced: 0.008,
-  reasoning: 0.03,
-} as const;
+COMPLEX_KEYWORDS = [
+    "explain",
+    "analyze",
+    "analyse",
+    "compare",
+    "step by step",
+    "design",
+    "architecture",
+    "debug",
+    "optimize",
+    "algorithm",
+    "prove",
+    "derive",
+    "trade-off",
+    "tradeoff",
+    "implement",
+    "evaluate",
+    "pros and cons",
+    "strategy",
+    "difference between",
+    "why",
+]
 
-export function routeRequest(request: RouteRequest): RouteDecision {
-  const complexity = request.complexity ?? inferComplexity(request.prompt);
-  const budget = request.maxCostUsd ?? Infinity;
+SIMPLE_STARTS = [
+    "what is",
+    "who is",
+    "who was",
+    "who wrote",
+    "when did",
+    "when was",
+    "where is",
+    "define",
+    "translate",
+    "capital of",
+]
 
-  const preferred =
-    complexity === "high" ? "reasoning" :
-    complexity === "medium" ? "balanced" :
-    "small-fast";
 
-  const candidates: RouteDecision["model"][] =
-    request.latencySensitive ? ["small-fast", "balanced", "reasoning"] :
-    [preferred, "balanced", "small-fast"];
+class QueryRouter:
+    def __init__(self, embed_function):
+        self.embed_function = embed_function
+        self.simple_embeddings = np.array(
+            [embed_function(text) for text in SIMPLE_EXAMPLES], dtype=np.float32
+        )
+        self.complex_embeddings = np.array(
+            [embed_function(text) for text in COMPLEX_EXAMPLES], dtype=np.float32
+        )
 
-  const model = candidates.find((candidate) => PRICING[candidate] <= budget) ?? "small-fast";
+    def classify(self, prompt, embedding):
+        lower_prompt = prompt.lower()
+        word_count = len(lower_prompt.split())
+        score = 0
 
-  return {
-    model,
-    estimatedCostUsd: PRICING[model],
-    reason: `Selected ${model} for a ${complexity}-complexity request within the configured budget.`,
-  };
-}
+        if word_count > 40:
+            score += 2
+        elif word_count > 20:
+            score += 1
+        elif word_count <= 8:
+            score -= 1
 
-function inferComplexity(prompt: string): Complexity {
-  const normalized = prompt.toLowerCase();
-  if (prompt.length > 1800 || /reason|compare|architecture|multi-step/.test(normalized)) return "high";
-  if (prompt.length > 500 || /explain|plan|analyse|analyze/.test(normalized)) return "medium";
-  return "low";
-}
+        keyword_hits = 0
+        for keyword in COMPLEX_KEYWORDS:
+            if keyword in lower_prompt:
+                keyword_hits += 1
+        score += min(keyword_hits, 3)
+
+        for start in SIMPLE_STARTS:
+            if lower_prompt.startswith(start):
+                score -= 1
+                break
+
+        simple_similarity = float(np.max(self.simple_embeddings @ embedding))
+        complex_similarity = float(np.max(self.complex_embeddings @ embedding))
+        difference = complex_similarity - simple_similarity
+
+        if difference > 0.05:
+            score += 1
+        elif difference < -0.05:
+            score -= 1
+
+        if score >= 2:
+            return "complex", score
+        return "simple", score
