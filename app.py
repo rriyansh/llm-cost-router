@@ -1,132 +1,242 @@
-import time
-
+import pandas as pd
 import streamlit as st
 
-from src.cache import SemanticCache
-from src.llm_client import calculate_saved, call_llm, estimate_tokens
-from src.router import QueryRouter
+from src.config import DEFAULT_THRESHOLD, GUIDE_FILE, MAX_PROMPT_CHARS
+from src.security import strip_images
+from src.service import RouterService, get_setup_status
 
 st.set_page_config(page_title="LLM Cost Router", page_icon="💸")
 
-LABELS = {
-    "cache": "Cache Hit",
-    "simple": "Routed to Fast Model",
-    "complex": "Routed to Heavy Model",
+ROUTE_MODES = {
+    "Auto (recommended)": None,
+    "Always Fast model": "simple",
+    "Always Heavy model": "complex",
 }
 
+EXAMPLES = [
+    ("1. Simple question", "What is the capital of France?"),
+    ("2. Same meaning, new words", "Which city is the capital of France?"),
+    (
+        "3. Complex task",
+        "Explain step by step how to design a scalable microservices architecture",
+    ),
+    (
+        "4. Compare topics",
+        "Compare SQL and NoSQL databases and analyze the trade-offs for an online shop",
+    ),
+]
 
-@st.cache_resource
-def load_components():
-    cache = SemanticCache()
-    router = QueryRouter(cache.embed)
-    return cache, router
+
+@st.cache_resource(show_spinner="Loading the embedding model. The first run can take a minute...")
+def load_service():
+    return RouterService()
 
 
-cache, router = load_components()
+def read_guide():
+    try:
+        with open(GUIDE_FILE, "r", encoding="utf-8") as file:
+            return file.read()
+    except OSError:
+        return "The guide file (guide.md) was not found in the project folder."
 
-if "history" not in st.session_state:
+
+def init_state():
+    defaults = {
+        "prompt_box": "",
+        "history": [],
+        "last_result": None,
+        "confirm_clear_cache": False,
+        "confirm_reset_stats": False,
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+
+def use_example(text):
+    st.session_state.prompt_box = text
+
+
+def clear_cache_action():
+    service.cache.clear()
+    st.session_state.confirm_clear_cache = False
+
+
+def reset_stats_action():
+    service.stats.reset()
     st.session_state.history = []
-if "total_saved" not in st.session_state:
-    st.session_state.total_saved = 0.0
-if "cache_hits" not in st.session_state:
-    st.session_state.cache_hits = 0
-if "last_result" not in st.session_state:
     st.session_state.last_result = None
+    st.session_state.confirm_reset_stats = False
+
+
+def show_result(result):
+    route = result["route"]
+    if route == "cache":
+        st.success(f"⚡ {result['label']} (similarity: {result['similarity']:.2f})")
+    elif route == "simple":
+        st.info(f"🚀 {result['label']} (model: {result['model']})")
+    else:
+        st.warning(f"🧠 {result['label']} (model: {result['model']})")
+
+    if len(result["sensitive"]) > 0:
+        found = ", ".join(result["sensitive"])
+        st.warning(f"Your prompt looks like it contains: {found}. Prompts like this are never saved in the cache.")
+
+    first, second, third = st.columns(3)
+    first.metric("Latency", f"{result['latency']:.2f} s")
+    second.metric("Money saved", f"${result['saved']:.6f}")
+    third.metric("Cost of this request", f"${result['spent']:.6f}")
+
+    st.subheader("Response")
+    st.markdown(strip_images(result["text"]))
+    st.caption(f"Tokens: {result['input_tokens']} in, {result['output_tokens']} out")
+
+    with st.expander("Why this route?"):
+        for reason in result["reasons"]:
+            st.write("• " + reason)
+        if route == "cache":
+            st.write("Matched an earlier prompt:")
+            st.text(result["matched_prompt"])
+
+
+init_state()
+service = load_service()
+status = get_setup_status()
 
 st.title("💸 LLM Cost Router")
-st.write("Checks the cache first, then picks a cheap or a powerful model for you.")
+st.caption("Checks the cache first, then picks a cheap or a powerful model for you.")
 
-prompt = st.text_area("Enter your prompt", height=120)
-send_clicked = st.button("Send", type="primary")
+if not status["simple"]["key_ready"] or not status["complex"]["key_ready"]:
+    st.warning("An API key is missing. Add your keys to the .env file, restart the app, and open the Guide tab for the steps.")
 
-if send_clicked:
-    clean_prompt = prompt.strip()
-    if clean_prompt == "":
-        st.warning("Please type a prompt first.")
-    else:
-        error_message = ""
-        route = ""
-        response_text = ""
-        model_name = "-"
-        input_tokens = 0
-        output_tokens = 0
+with st.sidebar:
+    st.header("⚙️ Settings")
+    mode_name = st.radio("Routing mode", list(ROUTE_MODES.keys()))
+    use_cache = st.checkbox("Use semantic cache", value=True)
+    threshold = st.slider(
+        "Cache similarity threshold",
+        min_value=0.70,
+        max_value=0.99,
+        value=DEFAULT_THRESHOLD,
+        step=0.01,
+        help="Higher means stricter matching. Lower means more cache hits but a higher risk of a wrong cached answer.",
+    )
 
-        with st.spinner("Working on it..."):
-            start_time = time.perf_counter()
-            embedding = cache.embed(clean_prompt)
-            cached_response, similarity = cache.search(embedding)
-
-            if cached_response is not None:
-                route = "cache"
-                response_text = cached_response
-                input_tokens = estimate_tokens(clean_prompt)
-                output_tokens = estimate_tokens(cached_response)
-            else:
-                route, complexity_score = router.classify(clean_prompt, embedding)
-                try:
-                    result = call_llm(clean_prompt, route)
-                    response_text = result["text"]
-                    model_name = result["model"]
-                    input_tokens = result["input_tokens"]
-                    output_tokens = result["output_tokens"]
-                    cache.add(clean_prompt, embedding, response_text)
-                except Exception as error:
-                    error_message = str(error)
-
-            latency = time.perf_counter() - start_time
-
-        if error_message != "":
-            st.error(error_message)
+    st.divider()
+    st.header("🔌 Setup status")
+    for route_key, title in (("simple", "Fast model"), ("complex", "Heavy model")):
+        item = status[route_key]
+        if not item["key_ready"]:
+            st.error(f"{title}: API key missing")
+        elif not item["url_ok"]:
+            st.error(f"{title}: base URL must use https")
         else:
-            saved = calculate_saved(route, input_tokens, output_tokens)
-            st.session_state.total_saved += saved
-            if route == "cache":
-                st.session_state.cache_hits += 1
+            st.success(f"{title}: {item['model']}")
 
-            st.session_state.last_result = {
-                "route": route,
-                "label": LABELS[route],
-                "model": model_name,
-                "similarity": similarity,
-                "latency": latency,
-                "saved": saved,
-                "response": response_text,
-            }
+    st.divider()
+    st.header("🧹 Cache")
+    st.checkbox("I understand this deletes all saved answers", key="confirm_clear_cache")
+    st.button(
+        "Clear cache",
+        disabled=not st.session_state.confirm_clear_cache,
+        on_click=clear_cache_action,
+    )
+
+chat_tab, dashboard_tab, guide_tab = st.tabs(["💬 Chat", "📊 Dashboard", "📖 Guide"])
+
+with chat_tab:
+    st.subheader("Ask something")
+    st.caption("Click an example to fill the box, or type your own prompt. Try the examples in order.")
+
+    columns = st.columns(2)
+    for index, (label, text) in enumerate(EXAMPLES):
+        columns[index % 2].button(
+            label,
+            key=f"example_{index}",
+            on_click=use_example,
+            args=(text,),
+        )
+
+    st.text_area(
+        "Enter your prompt",
+        key="prompt_box",
+        height=140,
+        max_chars=MAX_PROMPT_CHARS,
+        placeholder="Type your question here...",
+    )
+    send_clicked = st.button("Send", type="primary")
+
+    if send_clicked:
+        with st.spinner("Working on it..."):
+            result = service.handle(
+                st.session_state.prompt_box,
+                force_route=ROUTE_MODES[mode_name],
+                threshold=threshold,
+                use_cache=use_cache,
+            )
+        if result["error"] != "":
+            st.session_state.last_result = None
+            st.error(result["error"])
+        else:
+            st.session_state.last_result = result
             st.session_state.history.append(
                 {
-                    "Prompt": clean_prompt[:60],
-                    "Result": LABELS[route],
-                    "Latency (s)": f"{latency:.2f}",
-                    "Saved ($)": f"{saved:.6f}",
+                    "Prompt": st.session_state.prompt_box.strip()[:60],
+                    "Result": result["label"],
+                    "Latency (s)": f"{result['latency']:.2f}",
+                    "Saved ($)": f"{result['saved']:.6f}",
                 }
             )
 
-last = st.session_state.last_result
-if last is not None:
-    if last["route"] == "cache":
-        st.success(f"⚡ {last['label']} (similarity: {last['similarity']:.2f})")
-    elif last["route"] == "simple":
-        st.info(f"🚀 {last['label']} (model: {last['model']})")
+    if st.session_state.last_result is not None:
+        show_result(st.session_state.last_result)
+
+with dashboard_tab:
+    summary = service.stats.summary()
+
+    st.subheader("Your savings")
+    first, second, third = st.columns(3)
+    first.metric("Total money saved", f"${summary['total_saved']:.6f}")
+    second.metric("Total spent", f"${summary['total_spent']:.6f}")
+    third.metric("Cache hit rate", f"{summary['hit_rate']:.0f}%")
+
+    fourth, fifth, sixth = st.columns(3)
+    fourth.metric("Total requests", int(summary["total_requests"]))
+    fifth.metric("Average latency", f"{summary['average_latency']:.2f} s")
+    sixth.metric("Items in cache", service.cache.size())
+
+    chart_data = pd.DataFrame(
+        {
+            "Requests": [
+                int(summary["cache_hits"]),
+                int(summary["fast_requests"]),
+                int(summary["heavy_requests"]),
+            ]
+        },
+        index=["Cache hit", "Fast model", "Heavy model"],
+    )
+    st.bar_chart(chart_data)
+
+    st.subheader("This session")
+    if len(st.session_state.history) == 0:
+        st.write("No requests yet in this session.")
     else:
-        st.warning(f"🧠 {last['label']} (model: {last['model']})")
+        st.table(st.session_state.history[::-1][:10])
 
-    column_one, column_two = st.columns(2)
-    column_one.metric("Latency", f"{last['latency']:.2f} s")
-    column_two.metric("Money saved", f"${last['saved']:.6f}")
+    with st.expander("What is saved in the cache?"):
+        cached_items = service.cache.list_items(20)
+        if len(cached_items) == 0:
+            st.write("The cache is empty.")
+        else:
+            st.dataframe(cached_items)
 
-    st.subheader("Response")
-    st.write(last["response"])
+    with st.expander("Reset statistics"):
+        st.checkbox("I understand this resets all saved statistics", key="confirm_reset_stats")
+        st.button(
+            "Reset statistics",
+            disabled=not st.session_state.confirm_reset_stats,
+            on_click=reset_stats_action,
+        )
 
-if len(st.session_state.history) > 0:
-    st.subheader("Recent requests")
-    st.table(st.session_state.history[::-1][:10])
-
-with st.sidebar:
-    st.header("Stats")
-    st.metric("Total money saved", f"${st.session_state.total_saved:.6f}")
-    st.metric("Total requests", len(st.session_state.history))
-    st.metric("Cache hits", st.session_state.cache_hits)
-    st.metric("Items in cache", cache.size())
-    if st.button("Clear cache"):
-        cache.clear()
-        st.rerun()
+with guide_tab:
+    st.markdown(read_guide())
