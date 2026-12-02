@@ -1,0 +1,88 @@
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from src.cache import SemanticCache
+from src.security import RateLimiter
+from src.service import RouterService
+from src.stats import StatsTracker
+from tests.test_core import ENV, FakeEmbedder, FakeResponse, good_body
+
+try:
+    from fastapi.testclient import TestClient
+except (ImportError, RuntimeError):
+    TestClient = None
+
+TOKEN = "a-very-long-test-token-1234567890"
+
+
+@unittest.skipIf(TestClient is None, "httpx is not installed")
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        import api
+
+        self.folder = tempfile.TemporaryDirectory()
+        service = RouterService(
+            embedder=FakeEmbedder(),
+            cache=SemanticCache(file_path=os.path.join(self.folder.name, "cache.json")),
+            stats=StatsTracker(file_path=os.path.join(self.folder.name, "stats.json")),
+            limiter=RateLimiter(100, 60),
+        )
+        self.env = mock.patch.dict(os.environ, dict(ENV, API_ACCESS_TOKEN=TOKEN))
+        self.env.start()
+        self.service_patch = mock.patch("api.get_service", return_value=service)
+        self.service_patch.start()
+        self.client = TestClient(api.app)
+        self.headers = {"Authorization": "Bearer " + TOKEN}
+
+    def tearDown(self):
+        self.service_patch.stop()
+        self.env.stop()
+        self.folder.cleanup()
+
+    def test_health_needs_no_token(self):
+        response = self.client.get("/health")
+        self.assertEqual(response.status_code, 200)
+
+    def test_missing_token_is_rejected(self):
+        response = self.client.post("/v1/route", json={"prompt": "hello"})
+        self.assertEqual(response.status_code, 401)
+
+    def test_wrong_token_is_rejected(self):
+        headers = {"Authorization": "Bearer wrong-token-wrong-token"}
+        response = self.client.post("/v1/route", json={"prompt": "hello"}, headers=headers)
+        self.assertEqual(response.status_code, 401)
+
+    def test_unconfigured_server_refuses_requests(self):
+        with mock.patch.dict(os.environ, {"API_ACCESS_TOKEN": "change_me_to_a_long_random_string"}):
+            response = self.client.post("/v1/route", json={"prompt": "hello"}, headers=self.headers)
+        self.assertEqual(response.status_code, 503)
+
+    def test_route_then_cache_hit(self):
+        fake = FakeResponse(200, good_body("Paris"))
+        with mock.patch("src.llm_client.requests.post", return_value=fake):
+            first = self.client.post("/v1/route", json={"prompt": "What is the capital of France?"}, headers=self.headers)
+            second = self.client.post("/v1/route", json={"prompt": "What is the capital of France?"}, headers=self.headers)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["text"], "Paris")
+        self.assertEqual(second.json()["route"], "cache")
+
+    def test_bad_force_route_is_rejected(self):
+        body = {"prompt": "hello", "force_route": "banana"}
+        response = self.client.post("/v1/route", json=body, headers=self.headers)
+        self.assertEqual(response.status_code, 422)
+
+    def test_model_failure_gives_502(self):
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(401, {})):
+            response = self.client.post("/v1/route", json={"prompt": "hello there"}, headers=self.headers)
+        self.assertEqual(response.status_code, 502)
+
+    def test_stats_endpoint(self):
+        response = self.client.get("/v1/stats", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("total_requests", response.json())
+
+
+if __name__ == "__main__":
+    unittest.main()
