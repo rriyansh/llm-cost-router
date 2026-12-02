@@ -1,41 +1,21 @@
-
-import os
+import time
 
 import requests
-from dotenv import load_dotenv
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
+from src.config import (
+    MAX_RETRIES,
+    PREFIXES,
+    REQUEST_TIMEOUT,
+    get_model_config,
+    is_key_configured,
+)
+from src.security import check_base_url, redact_secrets
 
-PREFIXES = {"simple": "FAST", "complex": "HEAVY"}
-
-DEFAULTS = {
-    "simple": {
-        "base_url": "https://api.groq.com/openai/v1",
-        "model": "llama-3.1-8b-instant",
-        "input_price": 0.05,
-        "output_price": 0.08,
-    },
-    "complex": {
-        "base_url": "https://api.groq.com/openai/v1",
-        "model": "openai/gpt-oss-120b",
-        "input_price": 0.15,
-        "output_price": 0.75,
-    },
-}
+RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 
 
-def get_config(route):
-    prefix = PREFIXES[route]
-    defaults = DEFAULTS[route]
-    return {
-        "prefix": prefix,
-        "api_key": os.getenv(prefix + "_API_KEY", ""),
-        "base_url": os.getenv(prefix + "_BASE_URL", defaults["base_url"]),
-        "model": os.getenv(prefix + "_MODEL", defaults["model"]),
-        "input_price": float(os.getenv(prefix + "_INPUT_PRICE", defaults["input_price"])),
-        "output_price": float(os.getenv(prefix + "_OUTPUT_PRICE", defaults["output_price"])),
-    }
+class LLMError(Exception):
+    pass
 
 
 def estimate_tokens(text):
@@ -43,7 +23,7 @@ def estimate_tokens(text):
 
 
 def calculate_cost(route, input_tokens, output_tokens):
-    config = get_config(route)
+    config = get_model_config(route)
     input_cost = input_tokens * config["input_price"]
     output_cost = output_tokens * config["output_price"]
     return (input_cost + output_cost) / 1_000_000
@@ -63,13 +43,88 @@ def calculate_saved(route, input_tokens, output_tokens):
     return saved
 
 
+def wait_before_retry(attempt):
+    if attempt < MAX_RETRIES:
+        time.sleep(2**attempt)
+
+
+def read_error_message(response, secrets):
+    try:
+        message = response.json()["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        message = response.text
+    return redact_secrets(str(message), secrets)[:300]
+
+
+def read_count(value, fallback):
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return fallback
+
+
+def read_text(data):
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise LLMError("Unexpected API response format.")
+    if content is None:
+        return ""
+    return str(content)
+
+
+def send_request(url, headers, payload, secrets):
+    last_error = "unknown error"
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            response = requests.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=REQUEST_TIMEOUT,
+                allow_redirects=False,
+            )
+        except requests.exceptions.RequestException as error:
+            last_error = redact_secrets(error, secrets)
+            wait_before_retry(attempt)
+            continue
+
+        if response.status_code in RETRY_STATUS_CODES:
+            last_error = f"status {response.status_code}"
+            wait_before_retry(attempt)
+            continue
+
+        if response.status_code in (401, 403):
+            raise LLMError("The API key was rejected. Check your key in the .env file.")
+
+        if response.status_code >= 400:
+            message = read_error_message(response, secrets)
+            raise LLMError(f"API error {response.status_code}: {message}")
+
+        try:
+            body = response.json()
+        except ValueError:
+            raise LLMError("The API did not return valid JSON.")
+        if not isinstance(body, dict):
+            raise LLMError("Unexpected API response format.")
+        return body
+
+    raise LLMError("The API request failed after several tries: " + last_error)
+
+
 def call_llm(prompt, route):
     if route not in PREFIXES:
-        raise ValueError("Route must be 'simple' or 'complex'.")
+        raise LLMError("Route must be 'simple' or 'complex'.")
 
-    config = get_config(route)
-    if config["api_key"] == "":
-        raise ValueError(config["prefix"] + "_API_KEY is missing. Please add it in your .env file.")
+    config = get_model_config(route)
+    if not is_key_configured(route):
+        raise LLMError(
+            config["prefix"] + "_API_KEY is missing. Add it to your .env file."
+        )
+    if not check_base_url(config["base_url"]):
+        raise LLMError(
+            config["prefix"]
+            + "_BASE_URL must start with https:// (http:// is only allowed for localhost)."
+        )
 
     url = config["base_url"].rstrip("/") + "/chat/completions"
     headers = {
@@ -80,22 +135,21 @@ def call_llm(prompt, route):
         "model": config["model"],
         "messages": [{"role": "user", "content": prompt}],
     }
+    if config["output_token_limit"] > 0:
+        payload["max_tokens"] = config["output_token_limit"]
 
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=120)
-        response.raise_for_status()
-        data = response.json()
-    except requests.exceptions.RequestException as error:
-        raise RuntimeError("API request failed: " + str(error))
+    data = send_request(url, headers, payload, [config["api_key"]])
+    text = read_text(data)
+    if text.strip() == "":
+        raise LLMError(
+            "The model returned an empty answer. Try again, or raise OUTPUT_TOKEN_LIMIT."
+        )
 
-    try:
-        text = data["choices"][0]["message"]["content"] or ""
-    except (KeyError, IndexError, TypeError):
-        raise RuntimeError("Unexpected API response format.")
-
-    usage = data.get("usage", {})
-    input_tokens = usage.get("prompt_tokens", estimate_tokens(prompt))
-    output_tokens = usage.get("completion_tokens", estimate_tokens(text))
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+    input_tokens = read_count(usage.get("prompt_tokens"), estimate_tokens(prompt))
+    output_tokens = read_count(usage.get("completion_tokens"), estimate_tokens(text))
     cost = calculate_cost(route, input_tokens, output_tokens)
 
     return {
