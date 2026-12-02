@@ -1,3 +1,5 @@
+import re
+
 import numpy as np
 
 SIMPLE_EXAMPLES = [
@@ -27,10 +29,12 @@ COMPLEX_KEYWORDS = [
     "analyze",
     "analyse",
     "compare",
+    "comparison",
     "step by step",
     "design",
     "architecture",
     "debug",
+    "refactor",
     "optimize",
     "algorithm",
     "prove",
@@ -42,6 +46,8 @@ COMPLEX_KEYWORDS = [
     "pros and cons",
     "strategy",
     "difference between",
+    "in detail",
+    "detailed",
     "why",
 ]
 
@@ -58,6 +64,8 @@ SIMPLE_STARTS = [
     "capital of",
 ]
 
+COMPLEX_SCORE_NEEDED = 2
+
 
 class QueryRouter:
     def __init__(self, embed_function):
@@ -73,23 +81,42 @@ class QueryRouter:
         lower_prompt = prompt.lower()
         word_count = len(lower_prompt.split())
         score = 0
+        reasons = []
 
         if word_count > 40:
             score += 2
+            reasons.append(f"Long prompt ({word_count} words): +2")
         elif word_count > 20:
             score += 1
+            reasons.append(f"Medium-long prompt ({word_count} words): +1")
         elif word_count <= 8:
             score -= 1
+            reasons.append(f"Short prompt ({word_count} words): -1")
 
-        keyword_hits = 0
+        cleaned = re.sub(r"[^a-z0-9\- ]", " ", lower_prompt)
+        padded = " " + " ".join(cleaned.split()) + " "
+        found_keywords = []
         for keyword in COMPLEX_KEYWORDS:
-            if keyword in lower_prompt:
-                keyword_hits += 1
-        score += min(keyword_hits, 3)
+            if " " + keyword in padded:
+                found_keywords.append(keyword)
+        if len(found_keywords) > 0:
+            points = min(len(found_keywords), 3)
+            score += points
+            shown = ", ".join(found_keywords[:3])
+            reasons.append(f"Complex keywords found ({shown}): +{points}")
+
+        if "```" in prompt:
+            score += 2
+            reasons.append("Contains a code block: +2")
+
+        if prompt.count("?") >= 2:
+            score += 1
+            reasons.append("Asks more than one question: +1")
 
         for start in SIMPLE_STARTS:
             if lower_prompt.startswith(start):
                 score -= 1
+                reasons.append(f"Starts like a simple question ('{start}'): -1")
                 break
 
         simple_similarity = float(np.max(self.simple_embeddings @ embedding))
@@ -98,9 +125,16 @@ class QueryRouter:
 
         if difference > 0.05:
             score += 1
+            reasons.append("Meaning is closer to the complex examples: +1")
         elif difference < -0.05:
             score -= 1
+            reasons.append("Meaning is closer to the simple examples: -1")
 
-        if score >= 2:
-            return "complex", score
-        return "simple", score
+        if score >= COMPLEX_SCORE_NEEDED:
+            route = "complex"
+        else:
+            route = "simple"
+        reasons.append(
+            f"Final score {score} (complex needs {COMPLEX_SCORE_NEEDED} or more)"
+        )
+        return route, score, reasons
