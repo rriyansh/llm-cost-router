@@ -1,0 +1,392 @@
+import hashlib
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from src import llm_client
+from src.cache import SemanticCache
+from src.llm_client import LLMError
+from src.router import QueryRouter
+from src.security import (
+    RateLimiter,
+    RateLimitError,
+    ValidationError,
+    check_base_url,
+    find_sensitive_data,
+    redact_secrets,
+    strip_images,
+    validate_prompt,
+)
+from src.service import RouterService
+from src.stats import StatsTracker
+
+ENV = {
+    "FAST_API_KEY": "gsk_test1234567890abcdef",
+    "HEAVY_API_KEY": "gsk_heavy1234567890abcdef",
+    "FAST_BASE_URL": "https://example.com/v1",
+    "HEAVY_BASE_URL": "https://example.com/v1",
+}
+
+
+class FakeEmbedder:
+    def embed(self, text):
+        vector = np.zeros(384, dtype=np.float32)
+        for word in text.lower().split():
+            digest = hashlib.md5(word.encode("utf-8")).hexdigest()
+            vector[int(digest, 16) % 384] += 1.0
+        length = np.linalg.norm(vector)
+        if length > 0:
+            vector = vector / length
+        return vector.astype(np.float32)
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, body=None):
+        self.status_code = status_code
+        self.body = body
+        self.text = "error text"
+
+    def json(self):
+        if self.body is None:
+            raise ValueError("no json")
+        return self.body
+
+
+def good_body(text="Hello", prompt_tokens=10, completion_tokens=20):
+    return {
+        "choices": [{"message": {"content": text}}],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens},
+    }
+
+
+class SecurityTests(unittest.TestCase):
+    def test_validate_prompt_trims_text(self):
+        self.assertEqual(validate_prompt("  hello  "), "hello")
+
+    def test_validate_prompt_rejects_empty(self):
+        with self.assertRaises(ValidationError):
+            validate_prompt("   ")
+
+    def test_validate_prompt_rejects_long_text(self):
+        with self.assertRaises(ValidationError):
+            validate_prompt("a" * 5000)
+
+    def test_validate_prompt_removes_control_characters(self):
+        self.assertEqual(validate_prompt("hi\x00there"), "hithere")
+
+    def test_sensitive_data_detection(self):
+        self.assertIn("email address", find_sensitive_data("mail me at a@b.com"))
+        self.assertIn("credit card number", find_sensitive_data("card 4111 1111 1111 1111"))
+        self.assertIn("API key", find_sensitive_data("my key is sk-abcdefghijklmnop1234"))
+        self.assertIn("password", find_sensitive_data("password: hunter2"))
+        self.assertEqual(find_sensitive_data("What is the capital of France?"), [])
+
+    def test_base_url_rules(self):
+        self.assertTrue(check_base_url("https://api.groq.com/openai/v1"))
+        self.assertTrue(check_base_url("http://localhost:11434/v1"))
+        self.assertFalse(check_base_url("http://api.example.com/v1"))
+        self.assertFalse(check_base_url("ftp://example.com"))
+        self.assertFalse(check_base_url(""))
+
+    def test_redact_secrets(self):
+        self.assertEqual(redact_secrets("bad key abc123", ["abc123"]), "bad key ***")
+
+    def test_strip_images(self):
+        text = "hi ![x](http://evil.com/a.png) there"
+        self.assertEqual(strip_images(text), "hi [image removed] there")
+
+    def test_rate_limiter(self):
+        limiter = RateLimiter(2, 60)
+        limiter.check()
+        limiter.check()
+        with self.assertRaises(RateLimitError):
+            limiter.check()
+
+
+class CacheTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.folder.name, "cache.json")
+        self.embedder = FakeEmbedder()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_hit_and_miss(self):
+        cache = SemanticCache(file_path=self.path)
+        vector = self.embedder.embed("capital of france")
+        cache.add("capital of france", vector, "Paris", "simple")
+        text, score, matched = cache.search(vector)
+        self.assertEqual(text, "Paris")
+        self.assertEqual(matched, "capital of france")
+        other = self.embedder.embed("quantum chromodynamics lattice")
+        text, score, matched = cache.search(other)
+        self.assertIsNone(text)
+
+    def test_custom_threshold(self):
+        cache = SemanticCache(file_path=self.path)
+        vector = self.embedder.embed("capital of france")
+        cache.add("capital of france", vector, "Paris", "simple")
+        close = self.embedder.embed("capital of france please")
+        text, score, matched = cache.search(close, threshold=0.99)
+        self.assertIsNone(text)
+        text, score, matched = cache.search(close, threshold=0.5)
+        self.assertEqual(text, "Paris")
+
+    def test_data_survives_restart(self):
+        cache = SemanticCache(file_path=self.path)
+        vector = self.embedder.embed("capital of france")
+        cache.add("capital of france", vector, "Paris", "simple")
+        reloaded = SemanticCache(file_path=self.path)
+        self.assertEqual(reloaded.size(), 1)
+        text, score, matched = reloaded.search(vector)
+        self.assertEqual(text, "Paris")
+
+    def test_oldest_item_is_removed_when_full(self):
+        cache = SemanticCache(file_path=self.path, max_items=2)
+        first = self.embedder.embed("alpha one")
+        cache.add("alpha one", first, "A", "simple")
+        cache.add("beta two", self.embedder.embed("beta two"), "B", "simple")
+        cache.add("gamma three", self.embedder.embed("gamma three"), "C", "simple")
+        self.assertEqual(cache.size(), 2)
+        text, score, matched = cache.search(first)
+        self.assertIsNone(text)
+
+    def test_expired_items_are_dropped_on_load(self):
+        cache = SemanticCache(file_path=self.path, ttl_hours=1)
+        cache.add("old one", self.embedder.embed("old one"), "Old", "simple")
+        cache.created[0] = cache.created[0] - 7200
+        cache.save()
+        reloaded = SemanticCache(file_path=self.path, ttl_hours=1)
+        self.assertEqual(reloaded.size(), 0)
+
+    def test_corrupt_file_is_ignored(self):
+        with open(self.path, "w", encoding="utf-8") as file:
+            file.write("this is not json")
+        cache = SemanticCache(file_path=self.path)
+        self.assertEqual(cache.size(), 0)
+
+    def test_clear(self):
+        cache = SemanticCache(file_path=self.path)
+        cache.add("x y", self.embedder.embed("x y"), "R", "complex")
+        cache.clear()
+        self.assertEqual(cache.size(), 0)
+        self.assertEqual(SemanticCache(file_path=self.path).size(), 0)
+
+    def test_list_items(self):
+        cache = SemanticCache(file_path=self.path)
+        cache.add("x y", self.embedder.embed("x y"), "R", "complex")
+        items = cache.list_items(5)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["Answered by"], "Heavy model")
+
+
+class StatsTests(unittest.TestCase):
+    def test_record_summary_and_reload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "stats.json")
+            stats = StatsTracker(file_path=path)
+            stats.record("cache", 0.5, 0.0, 0.1)
+            stats.record("simple", 0.2, 0.1, 0.3)
+            stats.record_error()
+            summary = stats.summary()
+            self.assertEqual(summary["total_requests"], 2)
+            self.assertEqual(summary["cache_hits"], 1)
+            self.assertAlmostEqual(summary["hit_rate"], 50.0)
+            self.assertEqual(summary["errors"], 1)
+            reloaded = StatsTracker(file_path=path)
+            self.assertEqual(reloaded.summary()["total_requests"], 2)
+            reloaded.reset()
+            self.assertEqual(reloaded.summary()["total_requests"], 0)
+
+
+class RouterTests(unittest.TestCase):
+    def setUp(self):
+        self.embedder = FakeEmbedder()
+        self.router = QueryRouter(self.embedder.embed)
+
+    def test_complex_prompt(self):
+        prompt = "Explain step by step how to design a scalable microservices architecture"
+        route, score, reasons = self.router.classify(prompt, self.embedder.embed(prompt))
+        self.assertEqual(route, "complex")
+        self.assertGreater(len(reasons), 1)
+
+    def test_simple_prompt(self):
+        prompt = "What is the capital of France?"
+        route, score, reasons = self.router.classify(prompt, self.embedder.embed(prompt))
+        self.assertEqual(route, "simple")
+
+    def test_code_block_adds_points(self):
+        prompt = "Fix this:\n```\nprint(1)\n```\nPlease refactor it in detail."
+        route, score, reasons = self.router.classify(prompt, self.embedder.embed(prompt))
+        self.assertEqual(route, "complex")
+
+
+class LLMClientTests(unittest.TestCase):
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, ENV)
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+
+    def test_successful_call(self):
+        response = FakeResponse(200, good_body("Hi", 100, 50))
+        with mock.patch("src.llm_client.requests.post", return_value=response):
+            result = llm_client.call_llm("hello", "simple")
+        self.assertEqual(result["text"], "Hi")
+        self.assertEqual(result["input_tokens"], 100)
+        self.assertEqual(result["output_tokens"], 50)
+
+    def test_missing_key(self):
+        with mock.patch.dict(os.environ, {"FAST_API_KEY": ""}):
+            with self.assertRaises(LLMError):
+                llm_client.call_llm("hello", "simple")
+
+    def test_placeholder_key_is_rejected(self):
+        with mock.patch.dict(os.environ, {"FAST_API_KEY": "your_key_here"}):
+            with self.assertRaises(LLMError):
+                llm_client.call_llm("hello", "simple")
+
+    def test_http_url_is_rejected(self):
+        with mock.patch.dict(os.environ, {"FAST_BASE_URL": "http://example.com/v1"}):
+            with self.assertRaises(LLMError):
+                llm_client.call_llm("hello", "simple")
+
+    def test_unauthorized_key(self):
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(401, {})):
+            with self.assertRaises(LLMError) as context:
+                llm_client.call_llm("hello", "simple")
+        self.assertIn("rejected", str(context.exception))
+
+    def test_retry_then_success(self):
+        responses = [FakeResponse(503, {}), FakeResponse(200, good_body("Ok"))]
+        with mock.patch("src.llm_client.requests.post", side_effect=responses) as post:
+            with mock.patch("src.llm_client.time.sleep"):
+                result = llm_client.call_llm("hello", "simple")
+        self.assertEqual(result["text"], "Ok")
+        self.assertEqual(post.call_count, 2)
+
+    def test_retries_run_out(self):
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(500, {})) as post:
+            with mock.patch("src.llm_client.time.sleep"):
+                with self.assertRaises(LLMError):
+                    llm_client.call_llm("hello", "simple")
+        self.assertEqual(post.call_count, 3)
+
+    def test_empty_answer_is_an_error(self):
+        response = FakeResponse(200, good_body("   "))
+        with mock.patch("src.llm_client.requests.post", return_value=response):
+            with self.assertRaises(LLMError):
+                llm_client.call_llm("hello", "simple")
+
+    def test_bad_json_shape(self):
+        response = FakeResponse(200, {"unexpected": True})
+        with mock.patch("src.llm_client.requests.post", return_value=response):
+            with self.assertRaises(LLMError):
+                llm_client.call_llm("hello", "simple")
+
+    def test_error_message_hides_the_key(self):
+        body = {"error": {"message": "Invalid key gsk_test1234567890abcdef"}}
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(400, body)):
+            with self.assertRaises(LLMError) as context:
+                llm_client.call_llm("hello", "simple")
+        self.assertNotIn("gsk_test1234567890abcdef", str(context.exception))
+
+    def test_cost_and_savings(self):
+        prices = {
+            "FAST_INPUT_PRICE": "1",
+            "FAST_OUTPUT_PRICE": "2",
+            "HEAVY_INPUT_PRICE": "3",
+            "HEAVY_OUTPUT_PRICE": "6",
+        }
+        with mock.patch.dict(os.environ, prices):
+            self.assertAlmostEqual(llm_client.calculate_cost("simple", 1_000_000, 500_000), 2.0)
+            self.assertAlmostEqual(llm_client.calculate_saved("cache", 1_000_000, 500_000), 6.0)
+            self.assertAlmostEqual(llm_client.calculate_saved("simple", 1_000_000, 500_000), 4.0)
+            self.assertAlmostEqual(llm_client.calculate_saved("complex", 1_000_000, 500_000), 0.0)
+
+
+class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        cache = SemanticCache(file_path=os.path.join(self.folder.name, "cache.json"))
+        stats = StatsTracker(file_path=os.path.join(self.folder.name, "stats.json"))
+        limiter = RateLimiter(100, 60)
+        self.service = RouterService(
+            embedder=FakeEmbedder(), cache=cache, stats=stats, limiter=limiter
+        )
+        self.env = mock.patch.dict(os.environ, ENV)
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.folder.cleanup()
+
+    def test_miss_then_hit(self):
+        response = FakeResponse(200, good_body("Paris"))
+        with mock.patch("src.llm_client.requests.post", return_value=response) as post:
+            first = self.service.handle("What is the capital of France?")
+            second = self.service.handle("What is the capital of France?")
+        self.assertEqual(first["error"], "")
+        self.assertNotEqual(first["route"], "cache")
+        self.assertTrue(first["stored_in_cache"])
+        self.assertEqual(second["route"], "cache")
+        self.assertEqual(second["text"], "Paris")
+        self.assertEqual(post.call_count, 1)
+        self.assertGreater(second["saved"], 0)
+        self.assertEqual(self.service.stats.summary()["cache_hits"], 1)
+
+    def test_cache_can_be_turned_off(self):
+        response = FakeResponse(200, good_body("Paris"))
+        with mock.patch("src.llm_client.requests.post", return_value=response) as post:
+            self.service.handle("What is the capital of France?", use_cache=False)
+            self.service.handle("What is the capital of France?", use_cache=False)
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(self.service.cache.size(), 0)
+
+    def test_sensitive_prompt_is_not_cached(self):
+        response = FakeResponse(200, good_body("Four"))
+        with mock.patch("src.llm_client.requests.post", return_value=response):
+            result = self.service.handle("My email is john@example.com what is 2 plus 2")
+        self.assertEqual(result["error"], "")
+        self.assertIn("email address", result["sensitive"])
+        self.assertFalse(result["stored_in_cache"])
+        self.assertEqual(self.service.cache.size(), 0)
+
+    def test_forced_route(self):
+        response = FakeResponse(200, good_body("Hi"))
+        with mock.patch("src.llm_client.requests.post", return_value=response):
+            result = self.service.handle("hello there", force_route="complex")
+        self.assertEqual(result["route"], "complex")
+
+    def test_invalid_force_route(self):
+        result = self.service.handle("hello there", force_route="banana")
+        self.assertEqual(result["error_type"], "validation")
+
+    def test_empty_prompt(self):
+        result = self.service.handle("   ")
+        self.assertEqual(result["error_type"], "validation")
+
+    def test_model_error_is_reported_and_counted(self):
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(401, {})):
+            result = self.service.handle("What is the capital of France?")
+        self.assertEqual(result["error_type"], "llm")
+        self.assertEqual(self.service.stats.summary()["errors"], 1)
+        self.assertEqual(self.service.cache.size(), 0)
+
+    def test_rate_limit(self):
+        self.service.limiter = RateLimiter(1, 60)
+        response = FakeResponse(200, good_body("Hi"))
+        with mock.patch("src.llm_client.requests.post", return_value=response):
+            first = self.service.handle("first question here")
+            second = self.service.handle("second question here")
+        self.assertEqual(first["error"], "")
+        self.assertEqual(second["error_type"], "rate_limit")
+
+
+if __name__ == "__main__":
+    unittest.main()
