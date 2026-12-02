@@ -1,75 +1,149 @@
-
-import json
-import os
+import threading
+import time
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CACHE_FILE = os.path.join(PROJECT_ROOT, "cache_store.json")
+from src.config import (
+    CACHE_FILE,
+    CACHE_TTL_HOURS,
+    DEFAULT_THRESHOLD,
+    MAX_CACHE_ITEMS,
+    ROUTE_NAMES,
+)
+from src.storage import read_json_file, write_json_safely
 
 
 class SemanticCache:
-    def __init__(self, threshold=0.90, file_path=CACHE_FILE):
+    def __init__(
+        self,
+        threshold=DEFAULT_THRESHOLD,
+        file_path=CACHE_FILE,
+        max_items=MAX_CACHE_ITEMS,
+        ttl_hours=CACHE_TTL_HOURS,
+    ):
         self.threshold = threshold
         self.file_path = file_path
-        self.model = SentenceTransformer("all-MiniLM-L6-v2")
-        self.prompts = []
-        self.responses = []
-        self.embeddings = []
+        self.max_items = max_items
+        self.ttl_seconds = ttl_hours * 3600
+        self.lock = threading.RLock()
+        self.reset_lists()
         self.load()
 
-    def embed(self, text):
-        vector = self.model.encode(text, normalize_embeddings=True)
-        return np.array(vector, dtype=np.float32)
-
-    def search(self, query_embedding):
-        if len(self.embeddings) == 0:
-            return None, 0.0
-        matrix = np.array(self.embeddings, dtype=np.float32)
-        scores = matrix @ query_embedding
-        best_index = int(np.argmax(scores))
-        best_score = float(scores[best_index])
-        if best_score >= self.threshold:
-            return self.responses[best_index], best_score
-        return None, best_score
-
-    def add(self, prompt, embedding, response):
-        self.prompts.append(prompt)
-        self.responses.append(response)
-        self.embeddings.append(embedding)
-        self.save()
-
-    def size(self):
-        return len(self.prompts)
-
-    def clear(self):
+    def reset_lists(self):
         self.prompts = []
         self.responses = []
-        self.embeddings = []
-        self.save()
+        self.routes = []
+        self.created = []
+        self.vectors = []
+
+    def search(self, query_embedding, threshold=None):
+        limit = self.threshold if threshold is None else threshold
+        with self.lock:
+            if len(self.vectors) == 0:
+                return None, 0.0, ""
+            matrix = np.array(self.vectors, dtype=np.float32)
+            scores = matrix @ query_embedding
+            best_index = int(np.argmax(scores))
+            best_score = float(scores[best_index])
+            if best_score >= limit:
+                return self.responses[best_index], best_score, self.prompts[best_index]
+            return None, best_score, ""
+
+    def add(self, prompt, embedding, response, route):
+        with self.lock:
+            self.remove_expired()
+            while len(self.prompts) >= self.max_items:
+                self.remove_at(0)
+            self.prompts.append(prompt)
+            self.responses.append(response)
+            self.routes.append(route)
+            self.created.append(time.time())
+            self.vectors.append(np.array(embedding, dtype=np.float32))
+            self.save()
+
+    def remove_at(self, index):
+        self.prompts.pop(index)
+        self.responses.pop(index)
+        self.routes.pop(index)
+        self.created.pop(index)
+        self.vectors.pop(index)
+
+    def remove_expired(self):
+        now = time.time()
+        removed = 0
+        index = 0
+        while index < len(self.created):
+            if now - self.created[index] > self.ttl_seconds:
+                self.remove_at(index)
+                removed += 1
+            else:
+                index += 1
+        return removed
+
+    def size(self):
+        with self.lock:
+            return len(self.prompts)
+
+    def clear(self):
+        with self.lock:
+            self.reset_lists()
+            self.save()
+
+    def list_items(self, limit=20):
+        with self.lock:
+            now = time.time()
+            items = []
+            for index in range(len(self.prompts) - 1, -1, -1):
+                if len(items) >= limit:
+                    break
+                age_minutes = int((now - self.created[index]) / 60)
+                items.append(
+                    {
+                        "Prompt": self.prompts[index][:80],
+                        "Answered by": ROUTE_NAMES.get(self.routes[index], "Unknown"),
+                        "Age (minutes)": age_minutes,
+                    }
+                )
+            return items
 
     def save(self):
         data = {
             "prompts": self.prompts,
             "responses": self.responses,
-            "embeddings": [vector.tolist() for vector in self.embeddings],
+            "routes": self.routes,
+            "created": self.created,
+            "embeddings": [
+                [round(float(number), 6) for number in vector] for vector in self.vectors
+            ],
         }
-        with open(self.file_path, "w", encoding="utf-8") as file:
-            json.dump(data, file)
+        return write_json_safely(self.file_path, data)
 
     def load(self):
-        if not os.path.exists(self.file_path):
+        data = read_json_file(self.file_path)
+        if data is None:
             return
         try:
-            with open(self.file_path, "r", encoding="utf-8") as file:
-                data = json.load(file)
-            self.prompts = data["prompts"]
-            self.responses = data["responses"]
-            self.embeddings = [
-                np.array(vector, dtype=np.float32) for vector in data["embeddings"]
-            ]
-        except (json.JSONDecodeError, KeyError):
-            self.prompts = []
-            self.responses = []
-            self.embeddings = []
+            prompts = list(data["prompts"])
+            responses = list(data["responses"])
+            routes = list(data["routes"])
+            created = [float(value) for value in data["created"]]
+            vectors = [np.array(item, dtype=np.float32) for item in data["embeddings"]]
+        except (KeyError, TypeError, ValueError):
+            return
+        sizes = {len(prompts), len(responses), len(routes), len(created), len(vectors)}
+        if len(sizes) != 1:
+            return
+        if len(vectors) > 0:
+            first_shape = vectors[0].shape
+            for vector in vectors:
+                if vector.ndim != 1 or vector.shape != first_shape:
+                    return
+        with self.lock:
+            self.prompts = prompts
+            self.responses = responses
+            self.routes = routes
+            self.created = created
+            self.vectors = vectors
+            removed = self.remove_expired()
+            if removed > 0:
+                self.save()
