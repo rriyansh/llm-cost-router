@@ -1,78 +1,53 @@
-# 💸 llm-cost-router
+# LLM Cost Router: semantic caching and model routing
 
-A beginner-friendly Python project that cuts LLM API costs by being smart about every prompt.
+A Python LLM request router that checks a local semantic cache before paying for a model call. On a cache miss, it sends simpler prompts to a fast model and more demanding prompts to a reasoning model. Try the routing decisions in Streamlit or call the FastAPI endpoint from a local client.
 
-It checks a local semantic cache first. On a miss it sends simple questions to a fast, cheap model and complex questions to a heavy reasoning model. A Streamlit dashboard tracks how much money you saved.
+[Portfolio case study and motion preview](https://iamreyansh.online/projects/llm-cost-router) · [Detailed setup guide](guide.md)
 
-## What is new in V2
+## How does the router decide?
 
-- Three-tab Streamlit UI: Chat, Dashboard, Guide
-- Built-in step-by-step guide, example prompts and a "Why this route?" explanation
-- Sidebar controls: routing mode, cache on/off, similarity threshold, setup status
-- Persistent statistics and a cache viewer
-- Optional FastAPI endpoint with token authentication
-- Security hardening: input validation, rate limiting, secret redaction, sensitive-data detection, safe file writes, https-only model URLs, cache expiry and size limit
-- Retry with backoff for temporary API errors
-- Unit tests
+1. Validate the prompt and apply the rate limit.
+2. Embed the prompt locally with Sentence Transformers. If the cache is enabled and has a sufficiently similar prior response, reuse it.
+3. On a miss, classify the prompt or use the caller's explicit route override. Send the prompt to the configured fast or reasoning endpoint.
+4. Report the selected route, similarity, elapsed time, token counts and estimated spend. Persist eligible cache entries and aggregate statistics locally.
 
-## Project structure
-
-```
-llm-cost-router/
-├── app.py
-├── api.py
-├── guide.md
-├── requirements.txt
-├── .env.example
-├── .gitignore
-├── .streamlit/config.toml
-├── src/
-│   ├── cache.py
-│   ├── config.py
-│   ├── embedder.py
-│   ├── llm_client.py
-│   ├── router.py
-│   ├── security.py
-│   ├── service.py
-│   ├── stats.py
-│   └── storage.py
-└── tests/
-    ├── test_api.py
-    └── test_core.py
-```
+The router uses semantic similarity to decide when answers are reusable. Similar prompts can differ in a critical detail, so turn the cache off for dynamic, personal, or high-stakes questions. Dashboard savings are estimates based on configured prices and token counts, not verified provider invoices or a benchmark. Cache storage is local; a cache miss sends the prompt to the model provider you configure. Do not expose this as a public multi-user gateway without reviewing data isolation, authentication and rate limits.
 
 ## Quick start
 
 ```bash
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
+git clone https://github.com/rriyansh/llm-cost-router.git
+cd llm-cost-router
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+[ -f .env ] || cp .env.example .env
 streamlit run app.py
 ```
 
-On Windows use `venv\Scripts\activate` and `copy .env.example .env`.
+On Windows, activate with `.venv\Scripts\activate` and copy `.env.example` only if you don't already have a configuration. Configure both model endpoints, model names and API keys in your local environment before trying live model routing. Set the price inputs for your model contracts if you want meaningful estimates. Never commit real credentials.
 
-Add your API keys to `.env` before running. Open the Guide tab in the app for the full walkthrough.
+## Use the API
 
-## Run the API (optional)
+Start `python -m uvicorn api:app --host 127.0.0.1 --port 8000` after setting a long, randomly generated `API_ACCESS_TOKEN`. Keep the server bound to localhost for local testing.
 
-```bash
-uvicorn api:app --host 127.0.0.1 --port 8000
-```
+| Method and path | Purpose |
+| --- | --- |
+| `GET /health` | Check whether the API process responds; this does not check model connectivity. |
+| `POST /v1/route` | Send a JSON prompt with optional `force_route` and `use_cache`; requires a bearer token. |
+| `GET /v1/stats` | Read aggregate routing and estimated spend; requires a bearer token. |
 
-Set a long random `API_ACCESS_TOKEN` in `.env` first. See the Guide tab for a curl example.
+## Project map and tests
 
-## Run the tests
+| Path | What it contains |
+| --- | --- |
+| [`app.py`](app.py) | Streamlit chat, dashboard, cache viewer and guide |
+| [`api.py`](api.py) | FastAPI request/response types and token gate |
+| [`src/router.py`](src/router.py) | Prompt classification |
+| [`src/cache.py`](src/cache.py) | Embedding similarity cache, expiry and capacity |
+| [`src/service.py`](src/service.py) | Routing, validation, cache and metrics orchestration |
+| [`tests/`](tests) | Unit and API test source |
 
-```bash
-python -m unittest discover -s tests -t .
-```
+Run `python -m unittest discover -s tests -v`. The linked portfolio preview illustrates behavior; neither that animation nor this README verifies live provider savings, performance, or deployment.
 
-## Tech stack
-
-Python, sentence-transformers, NumPy, Streamlit, FastAPI, requests, python-dotenv, pandas
-
-## License
-
-Choose a license (MIT is a good default) and add a LICENSE file.
+**Stack:** Python, FastAPI, Streamlit, Sentence Transformers, NumPy and Pydantic. There is no standalone license file in this checkout.
