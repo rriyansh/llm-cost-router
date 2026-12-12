@@ -39,6 +39,8 @@ The router uses semantic similarity to decide when answers are reusable. Similar
 
 ## Quick start
 
+Use Python 3.12 (the CI runtime). The local embedding model can download on first use; live Fast and Heavy requests need the endpoints and credentials you configure.
+
 ```bash
 git clone https://github.com/rriyansh/llm-cost-router.git
 cd llm-cost-router
@@ -46,10 +48,12 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 [ -f .env ] || cp .env.example .env
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 On Windows, activate with `.venv\Scripts\activate` and copy `.env.example` only if you don't already have a configuration. Configure both model endpoints, model names and API keys in your local environment before trying live model routing. Set the price inputs for your model contracts if you want meaningful estimates. Never commit real credentials.
+
+Before sending a live request, verify that both model endpoints and model names are correct. To check the routing and cache logic without provider credentials or embedding downloads, run the [offline tests](#project-map-and-tests) instead.
 
 ## Use the API
 
@@ -86,6 +90,14 @@ Inspect `route`, `model`, `latency`, `spent`, and the token counters in the resp
 | [`src/service.py`](src/service.py) | Routing, validation, cache and metrics orchestration |
 | [`tests/`](tests) | Unit and API test source |
 
-Run `python -m unittest discover -s tests -v`. The linked portfolio preview illustrates behavior; neither that animation nor this README verifies live provider savings, performance, or deployment.
+Run the same credential-free checks as [GitHub Actions](.github/workflows/ci.yml):
+
+```sh
+python -m pip install -r requirements-test.txt
+python -m compileall -q src tests api.py app.py
+python -m unittest discover -s tests -v
+```
+
+CI also imports the ASGI app and verifies that the public health endpoint responds. The linked portfolio preview illustrates behavior; neither that animation nor these tests verify live provider savings, performance, or deployment.
 
 **Stack:** Python, FastAPI, Streamlit, Sentence Transformers, NumPy and Pydantic. There is no standalone license file in this checkout.
