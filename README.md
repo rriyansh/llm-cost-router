@@ -4,6 +4,30 @@ A Python LLM request router that checks a local semantic cache before paying for
 
 [Portfolio case study and motion preview](https://iamreyansh.online/projects/llm-cost-router) · [Detailed setup guide](guide.md)
 
+## Architecture preview
+
+![Validated requests enter the semantic cache. A hit reuses an answer; a miss or bypass selects the fast or heavy model.](docs/architecture.svg)
+
+<details>
+<summary>Expand the detailed workflow diagram</summary>
+
+```mermaid
+flowchart TD
+    A["Streamlit or FastAPI request"] --> B["Validate prompt and rate limit"]
+    B --> C["Create local embedding"]
+    C --> D{"Caching enabled and eligible match?"}
+    D -->|"Yes"| E["Reuse cached response"]
+    D -->|"No or bypassed"| F["Classify or honor route override"]
+    F -->|"simple"| G["Fast endpoint"]
+    F -->|"complex"| H["Heavy endpoint"]
+    G --> I["Persist eligible cache entry"]
+    H --> I
+    I --> J["Return answer, route, and estimated usage"]
+    E --> J
+```
+
+</details>
+
 ## How does the router decide?
 
 1. Validate the prompt and apply the rate limit.
@@ -36,6 +60,20 @@ Start `python -m uvicorn api:app --host 127.0.0.1 --port 8000` after setting a l
 | `GET /health` | Check whether the API process responds; this does not check model connectivity. |
 | `POST /v1/route` | Send a JSON prompt with optional `force_route` and `use_cache`; requires a bearer token. |
 | `GET /v1/stats` | Read aggregate routing and estimated spend; requires a bearer token. |
+
+## Preview one request locally
+
+Start the API as shown above and put the same configured token in the current terminal's `API_ACCESS_TOKEN` environment variable. Use a non-sensitive prompt on a test account: this request disables the cache and can incur a provider charge.
+
+```bash
+curl --fail-with-body --silent --show-error \
+  http://127.0.0.1:8000/v1/route \
+  -H "Authorization: Bearer ${API_ACCESS_TOKEN:?Set your test API token}" \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"Explain semantic caching in one sentence.","force_route":"simple","use_cache":false}'
+```
+
+Inspect `route`, `model`, `latency`, `spent`, and the token counters in the response. A route override selects the model only when the provider is called: it does not override an enabled cache hit.
 
 ## Project map and tests
 
