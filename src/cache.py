@@ -49,18 +49,32 @@ class SemanticCache:
         limit = self.threshold if threshold is None else threshold
         with self.lock:
             self.remove_expired()
-            shape = np.shape(query_embedding)
+            query = np.asarray(query_embedding, dtype=np.float64)
+            if query.ndim != 1 or not np.isfinite(query).all():
+                return None, 0.0, ""
+            query_norm = np.linalg.norm(query)
+            if not np.isfinite(query_norm) or query_norm == 0:
+                return None, 0.0, ""
             eligible = [
                 i for i, vector in enumerate(self.vectors)
-                if vector.shape == shape and (scope is None or self.scopes[i] == scope)
+                if vector.shape == query.shape and (scope is None or self.scopes[i] == scope)
             ]
             if not eligible:
                 return None, 0.0, ""
-            matrix = np.asarray([self.vectors[i] for i in eligible], dtype=np.float32)
-            scores = matrix @ query_embedding
+            matrix = np.asarray([self.vectors[i] for i in eligible], dtype=np.float64)
+            norms = np.linalg.norm(matrix, axis=1)
+            usable = np.isfinite(norms) & (norms > 0)
+            if not usable.any():
+                return None, 0.0, ""
+            valid_indices = np.flatnonzero(usable)
+            # Persisted vectors are rounded, so their norm can differ from 1.
+            # Compare directions rather than letting rounding change the score.
+            scores = (matrix[usable] @ (query / query_norm)) / norms[usable]
             position = int(np.argmax(scores))
-            best_index = eligible[position]
-            best_score = min(1.0, float(scores[position]))
+            best_index = eligible[int(valid_indices[position])]
+            best_score = float(np.clip(scores[position], -1.0, 1.0))
+            if 1.0 - best_score <= 4 * np.finfo(np.float64).eps:
+                best_score = 1.0
             if best_score >= limit:
                 return self.responses[best_index], best_score, self.prompts[best_index]
             return None, best_score, ""

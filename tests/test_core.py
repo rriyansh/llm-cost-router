@@ -126,6 +126,22 @@ class CacheTests(unittest.TestCase):
         text, score, matched = cache.search(other)
         self.assertIsNone(text)
 
+    def test_cosine_uses_direction_after_rounded_embeddings_are_reloaded(self):
+        query = np.full(128, 1 / np.sqrt(128), dtype=np.float32)
+        cache = SemanticCache(file_path=self.path)
+        cache.add("first prompt", query, "Paris", "simple", scope="profile")
+        loaded = SemanticCache(file_path=self.path)
+        self.assertEqual(loaded.search(query, 1.0, scope="profile"), ("Paris", 1.0, "first prompt"))
+        self.assertIsNone(loaded.search(query, 1.0, scope="other")[0])
+
+    def test_cosine_skips_zero_and_nonfinite_embedding_directions(self):
+        cache = SemanticCache(file_path=self.path)
+        cache.add("valid prompt", np.array([1.0, 0.0]), "Valid", "simple")
+        cache.add("empty direction", np.zeros(2), "Do not reuse", "simple")
+        self.assertEqual(cache.search(np.zeros(2), 0.0), (None, 0.0, ""))
+        self.assertEqual(cache.search(np.array([np.nan, 0.0]), 0.9), (None, 0.0, ""))
+        self.assertEqual(cache.search(np.array([-1.0, 0.0]), 0.0), (None, -1.0, ""))
+
     def test_custom_threshold(self):
         cache = SemanticCache(file_path=self.path)
         vector = self.embedder.embed("capital of france")
