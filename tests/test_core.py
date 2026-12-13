@@ -430,6 +430,29 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(summary["provider_reported_input_tokens"], 60)
         self.assertEqual(summary["provider_reported_output_tokens"], 120)
 
+    def test_failed_completion_only_records_confirmed_usage(self):
+        malformed = FakeResponse(200, {"usage": {"completion_tokens": 19, "prompt_tokens": True}})
+        rejected = FakeResponse(401, {})
+        env = {"FAST_OUTPUT_PRICE": "2"}
+        with mock.patch.dict(os.environ, env), mock.patch(
+            "src.llm_client.requests.post", side_effect=[malformed, rejected]
+        ):
+            first = self.service.handle("Check usage", force_route="simple")
+            second = self.service.handle("Check usage again", force_route="simple")
+
+        self.assertEqual(first["error_type"], "llm")
+        self.assertEqual(second["error_type"], "llm")
+        summary = self.service.stats.summary()
+        self.assertEqual(summary["errors"], 2)
+        self.assertEqual(summary["provider_attempts"], 2)
+        self.assertEqual(summary["provider_reported_input_tokens"], 0)
+        self.assertEqual(summary["provider_reported_output_tokens"], 19)
+        self.assertEqual(summary["failed_reported_usage_calls"], 1)
+        self.assertEqual(summary["estimated_usage_calls"], 0)
+        self.assertEqual(summary["total_requests"], 0)
+        self.assertAlmostEqual(summary["total_spent"], 19 * 2 / 1_000_000)
+        self.assertEqual(StatsTracker(self.service.stats.file_path).summary(), summary)
+
     def test_unreported_usage_and_truncated_response_are_explicit(self):
         response = FakeResponse(200, {"choices":[{"message":{"content":"Partial answer"},"finish_reason":"length"}],
                                       "usage":{"prompt_tokens":12}})

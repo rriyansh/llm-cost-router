@@ -15,9 +15,13 @@ RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 
 
 class LLMError(Exception):
-    def __init__(self, message, provider_attempts=0):
+    def __init__(self, message, provider_attempts=0, *, reported_input=None,
+                 reported_output=None, reported_cost=0.0):
         super().__init__(message)
         self.provider_attempts = provider_attempts
+        self.reported_input = reported_input
+        self.reported_output = reported_output
+        self.reported_cost = reported_cost
 
 
 def estimate_tokens(text):
@@ -142,20 +146,23 @@ def call_llm(prompt, route):
         payload["max_tokens"] = config["output_token_limit"]
 
     data, attempts = send_request(url, headers, payload, [config["api_key"]])
-    try:
-        text = read_text(data)
-    except LLMError as error:
-        raise LLMError(str(error), attempts) from error
-    if text.strip() == "":
-        raise LLMError(
-            "The model returned an empty answer. Try again, or raise the tier output token limit.", attempts
-        )
-
     usage = data.get("usage")
     if not isinstance(usage, dict):
         usage = {}
     reported_input_tokens = read_count(usage.get("prompt_tokens"), None)
     reported_output_tokens = read_count(usage.get("completion_tokens"), None)
+    try:
+        text = read_text(data)
+        if not text.strip():
+            raise LLMError("The model returned an empty answer. Try again, or raise the tier output token limit.")
+    except LLMError as error:
+        # An unusable completion can still have billable tokens. Account only
+        # for reported counts here; missing counts cannot be safely estimated.
+        raise LLMError(
+            str(error), attempts, reported_input=reported_input_tokens, reported_output=reported_output_tokens,
+            reported_cost=calculate_cost(route, reported_input_tokens or 0, reported_output_tokens or 0),
+        ) from error
+
     input_tokens = (
         reported_input_tokens if reported_input_tokens is not None else estimate_tokens(prompt)
     )

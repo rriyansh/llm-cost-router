@@ -94,6 +94,30 @@ class ApiTests(unittest.TestCase):
             response = self.client.post("/v1/route", json={"prompt": "hello there"}, headers=self.headers)
         self.assertEqual(response.status_code, 502)
 
+    def test_empty_completion_usage_is_recorded_without_becoming_a_success(self):
+        body = good_body(None, 100, 50)
+        body["choices"][0]["finish_reason"] = "length"
+        prices = {"FAST_INPUT_PRICE": "1", "FAST_OUTPUT_PRICE": "2"}
+        payload = {"prompt": "What is the capital of France?"}
+        with mock.patch.dict(os.environ, prices), mock.patch(
+            "src.llm_client.requests.post", return_value=FakeResponse(200, body)
+        ) as post:
+            error = self.client.post("/v1/route", json=payload, headers=self.headers)
+            streamed_error = self.client.post("/v1/route/stream", json=payload, headers=self.headers)
+            self.assertEqual(post.call_count, 2, "failed responses must not enter cache")
+
+        self.assertEqual(error.status_code, 502)
+        self.assertIn("event: route_error", streamed_error.text)
+        self.assertNotIn("event: result", streamed_error.text)
+        stats = self.client.get("/v1/stats", headers=self.headers).json()
+        self.assertEqual(stats["errors"], 2)
+        self.assertEqual(stats["total_requests"], 0)
+        self.assertEqual(stats["failed_reported_usage_calls"], 2)
+        self.assertEqual(stats["provider_reported_input_tokens"], 200)
+        self.assertEqual(stats["provider_reported_output_tokens"], 100)
+        self.assertAlmostEqual(stats["total_spent"], (200 + 2 * 100) / 1_000_000)
+        self.assertEqual(stats["total_saved"], 0)
+
     def test_stats_endpoint(self):
         response = self.client.get("/v1/stats", headers=self.headers)
         self.assertEqual(response.status_code, 200)

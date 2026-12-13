@@ -27,6 +27,7 @@ class StatsTracker:
             "fully_reported_calls": 0,
             "partially_reported_calls": 0,
             "estimated_usage_calls": 0,
+            "failed_reported_usage_calls": 0,
         }
 
     def load(self):
@@ -64,10 +65,15 @@ class StatsTracker:
                 self.data[key] += 1
             self.save()
 
-    def record_error(self, provider_attempts=0):
+    def record_error(self, provider_attempts=0, *, reported_input=None, reported_output=None, reported_cost=0.0):
         with self.lock:
             self.data["errors"] += 1
             self.data["provider_attempts"] += provider_attempts
+            if reported_input is not None or reported_output is not None:
+                self.data["failed_reported_usage_calls"] += 1
+                self.data["provider_reported_input_tokens"] += reported_input or 0
+                self.data["provider_reported_output_tokens"] += reported_output or 0
+                self.data["total_spent"] += reported_cost
             self.save()
 
     def summary(self):

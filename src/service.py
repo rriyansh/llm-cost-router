@@ -223,7 +223,10 @@ class RouterService:
                 llm_result = call_llm(clean, route)
             except LLMError as error:
                 result["provider_attempts"] = error.provider_attempts
-                self.stats.record_error(error.provider_attempts)
+                self.stats.record_error(
+                    error.provider_attempts, reported_input=error.reported_input,
+                    reported_output=error.reported_output, reported_cost=error.reported_cost,
+                )
                 yield "result", fail(result, "llm", str(error))
                 return
             text = llm_result["text"]

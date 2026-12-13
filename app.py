@@ -224,6 +224,7 @@ with dashboard_tab:
         f"Provider attempts: {summary['provider_attempts']:,}. Reported tokens: "
         f"{summary['provider_reported_input_tokens']:,} in, "
         f"{summary['provider_reported_output_tokens']:,} out. "
+        f"Includes {summary['failed_reported_usage_calls']:,} failed completions with reported usage. "
         "Pricing estimates are not provider invoices."
     )
 
