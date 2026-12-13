@@ -1,6 +1,7 @@
 import hashlib
 import json
 import time
+from threading import RLock
 
 from src.cache import SemanticCache
 from src.config import (
@@ -29,6 +30,10 @@ LABELS = {
 }
 
 VALID_FORCE_ROUTES = ("simple", "complex")
+EMBEDDING_UNAVAILABLE = (
+    "The local embedding model is unavailable. Check the model installation or "
+    "choose a fast or heavy route explicitly."
+)
 
 
 def empty_result():
@@ -86,23 +91,54 @@ def cache_scope():
     return hashlib.sha256(json.dumps(profile, ensure_ascii=True).encode()).hexdigest()
 
 
+class EmbeddingUnavailable(Exception):
+    """Local semantic model could not be initialized or evaluated."""
+
+
+def create_local_embedder():
+    from src.embedder import Embedder
+
+    return Embedder()
+
+
 class RouterService:
     def __init__(self, embedder=None, cache=None, stats=None, limiter=None):
-        if embedder is None:
-            from src.embedder import Embedder
-
-            embedder = Embedder()
         if cache is None:
             cache = SemanticCache()
         if stats is None:
             stats = StatsTracker()
         if limiter is None:
             limiter = RateLimiter(RATE_LIMIT_REQUESTS, RATE_LIMIT_SECONDS)
-        self.embedder = embedder
+        self._embedder = embedder
+        self._router = None
+        self._model_lock = RLock()
         self.cache = cache
         self.stats = stats
         self.limiter = limiter
-        self.router = QueryRouter(embedder.embed)
+
+    @property
+    def embedder(self):
+        with self._model_lock:
+            if self._embedder is None:
+                try:
+                    self._embedder = create_local_embedder()
+                except Exception as error:
+                    raise EmbeddingUnavailable from error
+            return self._embedder
+
+    def _embed(self, text):
+        # Do not leak model download paths or low-level provider errors via SSE.
+        try:
+            return self.embedder.embed(text)
+        except Exception as error:
+            raise EmbeddingUnavailable from error
+
+    @property
+    def router(self):
+        with self._model_lock:
+            if self._router is None:
+                self._router = QueryRouter(self._embed)
+            return self._router
 
     def handle(self, prompt, force_route=None, threshold=None, use_cache=True):
         for event, result in self.stream(prompt, force_route, threshold, use_cache):
@@ -144,7 +180,12 @@ class RouterService:
             if cached_text is not None:
                 similarity, matched_prompt = 1.0, clean
             elif threshold is not None:
-                embedding = self.embedder.embed(clean)
+                try:
+                    embedding = self._embed(clean)
+                except EmbeddingUnavailable:
+                    self.stats.record_error()
+                    yield "result", fail(result, "embedding", EMBEDDING_UNAVAILABLE)
+                    return
                 cached_text, similarity, matched_prompt = self.cache.search(
                     embedding, threshold, scope=scope
                 )
@@ -165,9 +206,14 @@ class RouterService:
             yield "decision", {"route": route, "score": score, "reasons": reasons}
         else:
             if force_route is None:
-                if embedding is None:
-                    embedding = self.embedder.embed(clean)
-                route, score, reasons = self.router.classify(clean, embedding)
+                try:
+                    if embedding is None:
+                        embedding = self._embed(clean)
+                    route, score, reasons = self.router.classify(clean, embedding)
+                except EmbeddingUnavailable:
+                    self.stats.record_error()
+                    yield "result", fail(result, "embedding", EMBEDDING_UNAVAILABLE)
+                    return
             else:
                 route = force_route
                 score = None
