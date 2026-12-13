@@ -112,7 +112,8 @@ if not status["simple"]["key_ready"] or not status["complex"]["key_ready"]:
 with st.sidebar:
     st.header("⚙️ Settings")
     mode_name = st.radio("Routing mode", list(ROUTE_MODES.keys()))
-    use_cache = st.checkbox("Use semantic cache", value=True)
+    use_cache = st.checkbox("Reuse cached answers", value=True)
+    semantic_cache = st.checkbox("Also match similar wording", value=False, disabled=not use_cache)
     threshold = st.slider(
         "Cache similarity threshold",
         min_value=0.70,
@@ -171,7 +172,7 @@ with chat_tab:
             result = service.handle(
                 st.session_state.prompt_box,
                 force_route=ROUTE_MODES[mode_name],
-                threshold=threshold,
+                threshold=threshold if semantic_cache else None,
                 use_cache=use_cache,
             )
         if result["error"] != "":
