@@ -219,6 +219,11 @@ class RouterTests(unittest.TestCase):
         route, score, reasons = self.router.classify(prompt, self.embedder.embed(prompt))
         self.assertEqual(route, "simple")
 
+    def test_specialist_short_prompt_uses_heavy_route(self):
+        prompt = "What is the dosage?"
+        route, _, _ = self.router.classify(prompt, self.embedder.embed(prompt))
+        self.assertEqual(route, "complex")
+
     def test_code_block_adds_points(self):
         prompt = "Fix this:\n```\nprint(1)\n```\nPlease refactor it in detail."
         route, score, reasons = self.router.classify(prompt, self.embedder.embed(prompt))
@@ -370,6 +375,57 @@ class ServiceTests(unittest.TestCase):
             self.assertNotEqual(self.service.handle(other)["route"], "cache")
             self.assertNotEqual(self.service.handle(sensitive, threshold=0)["route"], "cache")
         self.assertEqual(post.call_count, 3)
+
+    def test_decision_is_yielded_before_provider_call(self):
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(200, good_body())) as post:
+            stream = self.service.stream("What is the capital of France?")
+            event, decision = next(stream)
+            self.assertEqual((event, decision["route"]), ("decision", "simple"))
+            post.assert_not_called()
+            event, result = next(stream)
+            self.assertEqual((event, result["usage_source"]), ("result", "provider"))
+            post.assert_called_once()
+            self.assertEqual(result["reported_input_tokens"], 10)
+            self.assertEqual(result["reported_output_tokens"], 20)
+
+    def test_fixture_baseline_vs_routed_reported_tokens(self):
+        workload = ["What is the capital of France?"] * 8 + [
+            "Design and evaluate a detailed migration strategy."
+        ]
+        def provider_response(*args, **kwargs):
+            payload = kwargs["json"]
+            if "8b" in payload["model"]:
+                self.assertEqual(payload["max_tokens"], 192)
+                return FakeResponse(200, good_body("Paris", 30, 20))
+            return FakeResponse(200, good_body("Detailed response", 30, 100))
+        with mock.patch("src.llm_client.requests.post", side_effect=provider_response) as post:
+            baseline = [self.service.handle(p, force_route="complex", use_cache=False) for p in workload]
+            self.assertEqual(post.call_count, 9)
+            post.reset_mock()
+            self.service.stats.reset()
+            routed = [self.service.handle(p) for p in workload]
+            self.assertEqual(post.call_count, 2)
+        self.assertEqual(sum(r["input_tokens"] + r["output_tokens"] for r in baseline), 1170)
+        self.assertEqual(sum(r["input_tokens"] + r["output_tokens"] for r in routed), 180)
+        self.assertEqual([r["route"] for r in routed], ["simple"] + ["cache"] * 7 + ["complex"])
+        self.assertEqual({r["usage_source"] for r in routed[1:8]}, {"none"})
+        summary = self.service.stats.summary()
+        self.assertEqual(summary["provider_attempts"], 2)
+        self.assertEqual(summary["provider_reported_input_tokens"], 60)
+        self.assertEqual(summary["provider_reported_output_tokens"], 120)
+
+    def test_unreported_usage_and_truncated_response_are_explicit(self):
+        response = FakeResponse(200, {"choices":[{"message":{"content":"Partial answer"},"finish_reason":"length"}],
+                                      "usage":{"prompt_tokens":12}})
+        with mock.patch("src.llm_client.requests.post", return_value=response):
+            result = self.service.handle("What is the capital of France?")
+        self.assertTrue(result["truncated"])
+        self.assertFalse(result["stored_in_cache"])
+        self.assertEqual(result["usage_source"], "mixed")
+        self.assertEqual(result["reported_input_tokens"], 12)
+        self.assertIsNone(result["reported_output_tokens"])
+        self.assertGreater(result["output_tokens"], 0)
+        self.assertEqual(self.service.stats.summary()["partially_reported_calls"], 1)
 
     def test_cache_can_be_turned_off(self):
         response = FakeResponse(200, good_body("Paris"))

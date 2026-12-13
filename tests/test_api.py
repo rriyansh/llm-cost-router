@@ -68,6 +68,22 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(first.json()["text"], "Paris")
         self.assertEqual(second.json()["route"], "cache")
 
+    def test_sse_publishes_decision_before_usage_and_does_not_expose_cache_match(self):
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(200, good_body("Paris"))):
+            response = self.client.post("/v1/route/stream", json={"prompt": "What is the capital of France?"}, headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["content-type"].startswith("text/event-stream"))
+        self.assertLess(response.text.index("event: decision"), response.text.index("event: result"))
+        self.assertIn('"usage_source": "provider"', response.text)
+        self.assertNotIn("matched_prompt", response.text)
+
+    def test_sse_missing_auth_and_provider_errors(self):
+        self.assertEqual(self.client.post("/v1/route/stream", json={"prompt":"hello"}).status_code, 401)
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(401, {})):
+            response = self.client.post("/v1/route/stream", json={"prompt":"hello"},headers=self.headers)
+        self.assertIn("event: route_error", response.text)
+        self.assertIn('"provider_attempts": 1', response.text)
+
     def test_bad_force_route_is_rejected(self):
         body = {"prompt": "hello", "force_route": "banana"}
         response = self.client.post("/v1/route", json=body, headers=self.headers)
