@@ -27,7 +27,7 @@ EXAMPLES = [
 ]
 
 
-@st.cache_resource(show_spinner="Loading the embedding model. The first run can take a minute...")
+@st.cache_resource(show_spinner=False)
 def load_service():
     return RouterService()
 
@@ -84,12 +84,19 @@ def show_result(result):
 
     first, second, third = st.columns(3)
     first.metric("Latency", f"{result['latency']:.2f} s")
-    second.metric("Money saved", f"${result['saved']:.6f}")
-    third.metric("Cost of this request", f"${result['spent']:.6f}")
+    second.metric("Estimated savings", f"${result['saved']:.6f}")
+    third.metric("Estimated request cost", f"${result['spent']:.6f}")
 
     st.subheader("Response")
     st.markdown(strip_images(result["text"]))
-    st.caption(f"Tokens: {result['input_tokens']} in, {result['output_tokens']} out")
+    source = result["usage_source"]
+    st.caption(
+        f"Tokens: {result['input_tokens']} in, {result['output_tokens']} out "
+        f"({source if source != 'none' else 'no provider call'}). "
+        f"Provider attempts: {result['provider_attempts']}."
+    )
+    if result["truncated"]:
+        st.warning("The provider hit the output budget. The partial answer was not cached.")
 
     with st.expander("Why this route?"):
         for reason in result["reasons"]:
@@ -112,13 +119,15 @@ if not status["simple"]["key_ready"] or not status["complex"]["key_ready"]:
 with st.sidebar:
     st.header("⚙️ Settings")
     mode_name = st.radio("Routing mode", list(ROUTE_MODES.keys()))
-    use_cache = st.checkbox("Use semantic cache", value=True)
+    use_cache = st.checkbox("Reuse cached answers", value=True)
+    semantic_cache = st.checkbox("Also match similar wording", value=False, disabled=not use_cache)
     threshold = st.slider(
         "Cache similarity threshold",
-        min_value=0.70,
-        max_value=0.99,
+        min_value=0.90,
+        max_value=1.0,
         value=DEFAULT_THRESHOLD,
         step=0.01,
+        disabled=not semantic_cache,
         help="Higher means stricter matching. Lower means more cache hits but a higher risk of a wrong cached answer.",
     )
 
@@ -167,13 +176,20 @@ with chat_tab:
     send_clicked = st.button("Send", type="primary")
 
     if send_clicked:
+        decision = st.empty()
         with st.spinner("Working on it..."):
-            result = service.handle(
+            for event, payload in service.stream(
                 st.session_state.prompt_box,
                 force_route=ROUTE_MODES[mode_name],
-                threshold=threshold,
+                threshold=threshold if semantic_cache else None,
                 use_cache=use_cache,
-            )
+            ):
+                if event == "decision":
+                    choice = {"cache": "Local cache", "simple": "Fast model", "complex": "Heavy model"}
+                    decision.caption(f"Selected route: {choice[payload['route']]}")
+                else:
+                    result = payload
+        decision.empty()
         if result["error"] != "":
             st.session_state.last_result = None
             st.error(result["error"])
@@ -196,14 +212,20 @@ with dashboard_tab:
 
     st.subheader("Your savings")
     first, second, third = st.columns(3)
-    first.metric("Total money saved", f"${summary['total_saved']:.6f}")
-    second.metric("Total spent", f"${summary['total_spent']:.6f}")
+    first.metric("Estimated savings vs heavy", f"${summary['total_saved']:.6f}")
+    second.metric("Estimated spend", f"${summary['total_spent']:.6f}")
     third.metric("Cache hit rate", f"{summary['hit_rate']:.0f}%")
 
     fourth, fifth, sixth = st.columns(3)
     fourth.metric("Total requests", int(summary["total_requests"]))
     fifth.metric("Average latency", f"{summary['average_latency']:.2f} s")
     sixth.metric("Items in cache", service.cache.size())
+    st.caption(
+        f"Provider attempts: {summary['provider_attempts']:,}. Reported tokens: "
+        f"{summary['provider_reported_input_tokens']:,} in, "
+        f"{summary['provider_reported_output_tokens']:,} out. "
+        "Pricing estimates are not provider invoices."
+    )
 
     chart_data = pd.DataFrame(
         {

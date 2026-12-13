@@ -1,10 +1,10 @@
 ## Welcome to LLM Cost Router
 
-This app saves money on AI requests. For every prompt it does three things:
+This app can reduce model calls and shorten fast-tier answers. For every prompt it does three things:
 
-1. **Checks the cache.** If a very similar question was answered before, you get the saved answer for free.
+1. **Checks the cache.** An eligible exact repeat reuses the response without calling a provider. Similar-wording reuse is opt-in.
 2. **Picks a model.** Easy questions go to a fast and cheap model. Hard questions go to a powerful and more expensive model.
-3. **Tracks your savings.** The Dashboard tab shows how much money you saved.
+3. **Tracks your savings.** The Dashboard shows provider attempts, reported tokens, and estimated savings against a heavy-only baseline.
 
 ---
 
@@ -18,7 +18,7 @@ This app saves money on AI requests. For every prompt it does three things:
 4. Copy `.env.example` to a new file named `.env`, then paste your API key into `FAST_API_KEY` and `HEAVY_API_KEY`. A free key from Groq works for both. Any OpenAI-compatible provider also works.
 5. Start the app: `streamlit run app.py`
 
-The first run downloads a small embedding model (about 90 MB). After that everything runs locally.
+The first request needing semantic classification can download an embedding model (about 90 MB). Embeddings run on your device, but uncached prompts still go to the configured model endpoint. Explicitly selecting a tier or reusing an exact match bypasses the embedding model.
 
 Check the **Setup status** section in the sidebar. Two green boxes mean you are ready.
 
@@ -51,15 +51,16 @@ Check the **Setup status** section in the sidebar. Two green boxes mean you are 
 | Setting | What it does |
 |---------|--------------|
 | Routing mode | Auto lets the router decide. The other two force one model. |
-| Use semantic cache | Turn off to always call a model. |
-| Cache similarity threshold | The default 0.90 is strict. Lower values give more cache hits but raise the chance of a wrong cached answer. Do not go below 0.80 unless you test carefully. |
+| Reuse cached answers | Turn off to bypass the cache. Forced routes always bypass it. |
+| Also match similar wording | Off by default. Enable only for a suitable workload; similar prompts may need different answers. |
+| Cache similarity threshold | Only used if similar-wording reuse is enabled. Even high similarity can return the wrong answer. |
 | Clear cache | Deletes all saved answers. You must tick the box first. |
 
 ---
 
 ## How the savings are calculated
 
-The app pretends that every prompt would have gone to the heavy model. Your saving is the difference between that cost and the real cost.
+The app compares configured-price estimates against a hypothetical all-heavy path. It does not read your bill or claim actual dollar savings.
 
 - Cache hit: you save the full heavy-model cost.
 - Fast model: you save the price difference between heavy and fast.
@@ -87,7 +88,7 @@ The router is simple on purpose. If it picks the wrong model for your use case, 
 
 - Your API keys stay in `.env` and are never shown in the app or saved in any data file.
 - Keys are removed from error messages before they are shown.
-- Prompts that look like they contain emails, card numbers, passwords or API keys are answered but never saved in the cache.
+- Prompts that look like they contain emails, card numbers, passwords or API keys bypass the cache, but are still sent to the configured provider on a request.
 - Prompts are cleaned and limited to 4000 characters.
 - A rate limit allows 20 requests per minute.
 - Only https model URLs are allowed (plain http only for localhost).
@@ -136,5 +137,5 @@ Tip: run the Streamlit app and the API one at a time, because they both write to
 ## Good to know
 
 - The router keyword lists are in English. Other languages still work, but the routing relies more on meaning.
-- Token counts for cache hits are estimates. Token counts for model calls come from the provider.
+- Cache hits count as zero provider tokens. For provider calls, reported counts are tracked separately from local estimates used when a provider omits usage.
 - Keep a close eye on provider prices. Estimated savings are only as accurate as the prices in `.env`.

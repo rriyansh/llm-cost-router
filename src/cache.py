@@ -35,21 +35,37 @@ class SemanticCache:
         self.routes = []
         self.created = []
         self.vectors = []
+        self.scopes = []
 
-    def search(self, query_embedding, threshold=None):
+    def search_exact(self, prompt, scope):
+        with self.lock:
+            self.remove_expired()
+            for i in range(len(self.prompts) - 1, -1, -1):
+                if self.scopes[i] == scope and self.prompts[i] == prompt:
+                    return self.responses[i], self.routes[i]
+            return None, None
+
+    def search(self, query_embedding, threshold=None, *, scope=None):
         limit = self.threshold if threshold is None else threshold
         with self.lock:
-            if len(self.vectors) == 0:
+            self.remove_expired()
+            shape = np.shape(query_embedding)
+            eligible = [
+                i for i, vector in enumerate(self.vectors)
+                if vector.shape == shape and (scope is None or self.scopes[i] == scope)
+            ]
+            if not eligible:
                 return None, 0.0, ""
-            matrix = np.array(self.vectors, dtype=np.float32)
+            matrix = np.asarray([self.vectors[i] for i in eligible], dtype=np.float32)
             scores = matrix @ query_embedding
-            best_index = int(np.argmax(scores))
-            best_score = float(scores[best_index])
+            position = int(np.argmax(scores))
+            best_index = eligible[position]
+            best_score = min(1.0, float(scores[position]))
             if best_score >= limit:
                 return self.responses[best_index], best_score, self.prompts[best_index]
             return None, best_score, ""
 
-    def add(self, prompt, embedding, response, route):
+    def add(self, prompt, embedding, response, route, *, scope=None):
         with self.lock:
             self.remove_expired()
             while len(self.prompts) >= self.max_items:
@@ -59,6 +75,7 @@ class SemanticCache:
             self.routes.append(route)
             self.created.append(time.time())
             self.vectors.append(np.array(embedding, dtype=np.float32))
+            self.scopes.append(scope)
             self.save()
 
     def remove_at(self, index):
@@ -67,6 +84,7 @@ class SemanticCache:
         self.routes.pop(index)
         self.created.pop(index)
         self.vectors.pop(index)
+        self.scopes.pop(index)
 
     def remove_expired(self):
         now = time.time()
@@ -82,6 +100,7 @@ class SemanticCache:
 
     def size(self):
         with self.lock:
+            self.remove_expired()
             return len(self.prompts)
 
     def clear(self):
@@ -91,6 +110,7 @@ class SemanticCache:
 
     def list_items(self, limit=20):
         with self.lock:
+            self.remove_expired()
             now = time.time()
             items = []
             for index in range(len(self.prompts) - 1, -1, -1):
@@ -112,6 +132,7 @@ class SemanticCache:
             "responses": self.responses,
             "routes": self.routes,
             "created": self.created,
+            "scopes": self.scopes,
             "embeddings": [
                 [round(float(number), 6) for number in vector] for vector in self.vectors
             ],
@@ -128,15 +149,16 @@ class SemanticCache:
             routes = list(data["routes"])
             created = [float(value) for value in data["created"]]
             vectors = [np.array(item, dtype=np.float32) for item in data["embeddings"]]
+            scopes = list(data.get("scopes", [None] * len(prompts)))
         except (KeyError, TypeError, ValueError):
             return
-        sizes = {len(prompts), len(responses), len(routes), len(created), len(vectors)}
+        sizes = {len(prompts), len(responses), len(routes), len(created), len(vectors), len(scopes)}
         if len(sizes) != 1:
             return
         if len(vectors) > 0:
             first_shape = vectors[0].shape
             for vector in vectors:
-                if vector.ndim != 1 or vector.shape != first_shape:
+                if vector.ndim != 1 or vector.shape != first_shape or not np.isfinite(vector).all():
                     return
         with self.lock:
             self.prompts = prompts
@@ -144,6 +166,7 @@ class SemanticCache:
             self.routes = routes
             self.created = created
             self.vectors = vectors
+            self.scopes = scopes
             removed = self.remove_expired()
             if removed > 0:
                 self.save()

@@ -1,12 +1,12 @@
-# LLM Cost Router: semantic caching and model routing
+# LLM Cost Router: live model routing and usage tracking
 
-A Python LLM request router that checks a local semantic cache before paying for a model call. On a cache miss, it sends simpler prompts to a fast model and more demanding prompts to a reasoning model. Try the routing decisions in Streamlit or call the FastAPI endpoint from a local client.
+A local Python router that skips repeat provider calls, routes clear quick tasks to a smaller capped model, and publishes the route decision before generation. Streamlit and FastAPI report provider token counts separately from estimates.
 
 [Portfolio case study and motion preview](https://iamreyansh.online/projects/llm-cost-router) · [Detailed setup guide](guide.md)
 
 ## Architecture preview
 
-![Validated requests enter the semantic cache. A hit reuses an answer; a miss or bypass selects the fast or heavy model.](docs/architecture.svg)
+![Validated requests check an exact cache first. A hit reuses an answer; a miss or bypass selects the fast or heavy model.](docs/architecture.svg)
 
 <details>
 <summary>Expand the detailed workflow diagram</summary>
@@ -14,15 +14,15 @@ A Python LLM request router that checks a local semantic cache before paying for
 ```mermaid
 flowchart TD
     A["Streamlit or FastAPI request"] --> B["Validate prompt and rate limit"]
-    B --> C["Create local embedding"]
-    C --> D{"Caching enabled and eligible match?"}
+    B --> D{"Exact cache hit, or opt-in semantic hit?"}
     D -->|"Yes"| E["Reuse cached response"]
     D -->|"No or bypassed"| F["Classify or honor route override"]
-    F -->|"simple"| G["Fast endpoint"]
-    F -->|"complex"| H["Heavy endpoint"]
+    F --> K["Emit the selected route"]
+    K -->|"simple"| G["Fast endpoint with output cap"]
+    K -->|"complex"| H["Heavy endpoint"]
     G --> I["Persist eligible cache entry"]
     H --> I
-    I --> J["Return answer, route, and estimated usage"]
+    I --> J["Answer, measured usage when available, and priced estimate"]
     E --> J
 ```
 
@@ -31,15 +31,17 @@ flowchart TD
 ## How does the router decide?
 
 1. Validate the prompt and apply the rate limit.
-2. Embed the prompt locally with Sentence Transformers. If the cache is enabled and has a sufficiently similar prior response, reuse it.
-3. On a miss, classify the prompt or use the caller's explicit route override. Send the prompt to the configured fast or reasoning endpoint.
-4. Report the selected route, similarity, elapsed time, token counts and estimated spend. Persist eligible cache entries and aggregate statistics locally.
+2. Check unexpired exact text under the current endpoint/model/output-limit profile. Exact hits skip both embeddings and provider calls. Semantic reuse is off unless explicitly enabled; similar wordings can ask for different answers.
+3. On a miss, classify using prompt signals and a local embedding. Obvious quick tasks can use the fast tier; specialist, long or ambiguous prompts stay on the stronger tier. A forced route skips cache reads and writes and honors the selected provider.
+4. Emit the route decision, then call the provider. Report provider attempts, token usage source, and estimated cost. Do not store likely sensitive prompts or answers, or responses cut off by the provider's output cap.
 
-The router uses semantic similarity to decide when answers are reusable. Similar prompts can differ in a critical detail, so turn the cache off for dynamic, personal, or high-stakes questions. Dashboard savings are estimates based on configured prices and token counts, not verified provider invoices or a benchmark. Cache storage is local; a cache miss sends the prompt to the model provider you configure. Do not expose this as a public multi-user gateway without reviewing data isolation, authentication and rate limits.
+The cache assumes a single trusted operator. Do not put it in front of multiple customers without tenant isolation and a separate authentication design. Sensitive-data detection is best-effort and does not prevent the configured provider from seeing a prompt on a cache miss. For changing or private answers send `use_cache:false`, even on exact matches.
+
+Set `FAST_OUTPUT_TOKEN_LIMIT` (default 192) and `HEAVY_OUTPUT_TOKEN_LIMIT` (default 0, provider default). The existing `OUTPUT_TOKEN_LIMIT` applies when no tier-specific override is set. A length-limited response is flagged and not cached; it is not silently upgraded/replayed.
 
 ## Quick start
 
-Use Python 3.12 (the CI runtime). The local embedding model can download on first use; live Fast and Heavy requests need the endpoints and credentials you configure.
+Use Python 3.12 (the CI runtime). The local embedding model loads lazily on the first request that needs semantic classification. Starting the service, reading metrics, reusing an exact cached answer, and routing explicitly do not require it. Live provider requests still need the endpoints and credentials you configure.
 
 ```bash
 git clone https://github.com/rriyansh/llm-cost-router.git
@@ -63,7 +65,8 @@ Start `python -m uvicorn api:app --host 127.0.0.1 --port 8000` after setting a l
 | --- | --- |
 | `GET /health` | Check whether the API process responds; this does not check model connectivity. |
 | `POST /v1/route` | Send a JSON prompt with optional `force_route` and `use_cache`; requires a bearer token. |
-| `GET /v1/stats` | Read aggregate routing and estimated spend; requires a bearer token. |
+| `POST /v1/route/stream` | Same request, with server-sent `decision` followed by `result` or `route_error`. The decision arrives before the provider answer, not a token-by-token stream. |
+| `GET /v1/stats` | Read provider attempts, reported tokens, estimated spend and routing totals; requires a bearer token. |
 
 ## Preview one request locally
 
@@ -77,7 +80,13 @@ curl --fail-with-body --silent --show-error \
   -d '{"prompt":"Explain semantic caching in one sentence.","force_route":"simple","use_cache":false}'
 ```
 
-Inspect `route`, `model`, `latency`, `spent`, and the token counters in the response. A route override selects the model only when the provider is called: it does not override an enabled cache hit.
+For live route progress, add `-N` to curl and use `/v1/route/stream`. A JSON request may set `semantic_threshold` from 0.90–1.00 to opt into approximate reuse. Observe `provider_attempts`, `reported_input_tokens`, `reported_output_tokens`, and `usage_source`: `provider`, `mixed`, `estimated`, or `none` (cache hit). A cache hit consumes zero provider tokens; unavailable provider counts are not added to the reported totals.
+
+Costs use configured prices. Savings compare against an estimated all-heavy path; neither number is a bill. Retries count as attempts, but providers may not report usage on failed attempts.
+
+### Reproducible usage comparison
+
+The automated fixture uses eight identical lookups plus one complex request. Always-heavy/no cache makes **9 provider attempts and uses 1,170 fixture-reported tokens**. Automatic routing and exact cache reuse make **2 provider attempts and use 180 fixture-reported tokens** in that same scripted workload. This measures the local router's behavior with a deterministic provider fixture, not real provider spending, accuracy, or a general savings rate.
 
 ## Project map and tests
 

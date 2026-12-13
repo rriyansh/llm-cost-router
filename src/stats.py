@@ -21,6 +21,12 @@ class StatsTracker:
             "total_saved": 0.0,
             "total_spent": 0.0,
             "total_latency": 0.0,
+            "provider_attempts": 0,
+            "provider_reported_input_tokens": 0,
+            "provider_reported_output_tokens": 0,
+            "fully_reported_calls": 0,
+            "partially_reported_calls": 0,
+            "estimated_usage_calls": 0,
         }
 
     def load(self):
@@ -36,7 +42,8 @@ class StatsTracker:
     def save(self):
         return write_json_safely(self.file_path, self.data)
 
-    def record(self, route, saved, spent, latency):
+    def record(self, route, saved, spent, latency, *, provider_attempts=0,
+               reported_input=None, reported_output=None, usage_source="none"):
         with self.lock:
             self.data["total_requests"] += 1
             if route == "cache":
@@ -48,11 +55,19 @@ class StatsTracker:
             self.data["total_saved"] += saved
             self.data["total_spent"] += spent
             self.data["total_latency"] += latency
+            self.data["provider_attempts"] += provider_attempts
+            self.data["provider_reported_input_tokens"] += reported_input or 0
+            self.data["provider_reported_output_tokens"] += reported_output or 0
+            key = {"provider": "fully_reported_calls", "mixed": "partially_reported_calls",
+                   "estimated": "estimated_usage_calls"}.get(usage_source)
+            if key:
+                self.data[key] += 1
             self.save()
 
-    def record_error(self):
+    def record_error(self, provider_attempts=0):
         with self.lock:
             self.data["errors"] += 1
+            self.data["provider_attempts"] += provider_attempts
             self.save()
 
     def summary(self):
