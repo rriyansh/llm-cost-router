@@ -90,10 +90,18 @@ def send_request(url, headers, payload, secrets):
                 timeout=REQUEST_TIMEOUT,
                 allow_redirects=False,
             )
-        except requests.exceptions.RequestException as error:
-            last_error = redact_secrets(error, secrets)
+        except requests.exceptions.ConnectTimeout as error:
+            # Requests marks this pre-connection timeout safe to retry.
+            last_error = redact_secrets(error, secrets)[:300]
             wait_before_retry(attempt)
             continue
+        except requests.exceptions.RequestException as error:
+            # A dropped connection or read timeout can follow a received POST.
+            detail = redact_secrets(error, secrets)[:300]
+            raise LLMError(
+                "The provider request did not complete and was not retried: " + detail,
+                attempts,
+            ) from None
 
         if response.status_code in RETRY_STATUS_CODES:
             last_error = f"status {response.status_code}"

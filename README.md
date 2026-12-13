@@ -96,7 +96,7 @@ curl --fail-with-body --silent --show-error \
 
 For live route progress, add `-N` to curl and use `/v1/route/stream`. A JSON request may set `semantic_threshold` from 0.90–1.00 to opt into approximate reuse. Observe `provider_attempts`, `reported_input_tokens`, `reported_output_tokens`, and `usage_source`: `provider`, `mixed`, `estimated`, or `none` (cache hit). A cache hit consumes zero provider tokens; unavailable provider counts are not added to the reported totals.
 
-Costs use configured prices. Savings compare against an estimated all-heavy path; neither number is a bill. Retries count as attempts. Failed completions that include valid usage (for example, an empty answer after exhausting the output budget) still contribute their reported tokens and configured-price cost to totals. Stats expose `failed_reported_usage_calls` separately; missing failed counts and unreported retry usage are left unknown. No failed response is cached or counted as a completed route.
+Costs use configured prices. Savings compare against an estimated all-heavy path; neither number is a bill. Retries count as attempts. Connection timeouts and eligible HTTP responses can be retried. Read timeouts and ambiguous disconnects are not automatically retried because the provider may already have accepted the generation request. Any unreported token usage remains unknown. Failed completions that include valid usage (for example, an empty answer after exhausting the output budget) still contribute their reported tokens and configured-price cost to totals. Stats expose `failed_reported_usage_calls` separately; missing failed counts and unreported retry usage are left unknown. No failed response is cached or counted as a completed route.
 
 ### Reproducible usage comparison
 

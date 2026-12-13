@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+import requests
 
 from src import llm_client
 from src.cache import SemanticCache
@@ -290,6 +291,30 @@ class LLMClientTests(unittest.TestCase):
                 result = llm_client.call_llm("hello", "simple")
         self.assertEqual(result["text"], "Ok")
         self.assertEqual(post.call_count, 2)
+
+    def test_ambiguous_transport_errors_do_not_replay_the_post(self):
+        for error_type in (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError):
+            with self.subTest(error=error_type.__name__):
+                responses = [error_type(ENV["FAST_API_KEY"]), FakeResponse(200, good_body("retry"))]
+                with mock.patch("src.llm_client.requests.post", side_effect=responses) as post:
+                    with mock.patch("src.llm_client.time.sleep") as wait:
+                        with self.assertRaises(LLMError) as raised:
+                            llm_client.call_llm("hello", "simple")
+                self.assertEqual(post.call_count, 1)
+                wait.assert_not_called()
+                self.assertEqual(raised.exception.provider_attempts, 1)
+                self.assertIsNone(raised.exception.reported_input)
+                self.assertNotIn(ENV["FAST_API_KEY"], str(raised.exception))
+
+    def test_connect_timeout_is_safe_to_retry(self):
+        responses = [requests.exceptions.ConnectTimeout("connection timed out"), FakeResponse(200, good_body("Ok"))]
+        with mock.patch("src.llm_client.requests.post", side_effect=responses) as post:
+            with mock.patch("src.llm_client.time.sleep") as wait:
+                result = llm_client.call_llm("hello", "simple")
+        self.assertEqual(result["text"], "Ok")
+        self.assertEqual(result["provider_attempts"], 2)
+        self.assertEqual(post.call_count, 2)
+        wait.assert_called_once()
 
     def test_retries_run_out(self):
         with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(500, {})) as post:
