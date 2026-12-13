@@ -27,7 +27,7 @@ EXAMPLES = [
 ]
 
 
-@st.cache_resource(show_spinner="Loading the embedding model. The first run can take a minute...")
+@st.cache_resource(show_spinner=False)
 def load_service():
     return RouterService()
 

@@ -18,7 +18,7 @@ This app can reduce model calls and shorten fast-tier answers. For every prompt 
 4. Copy `.env.example` to a new file named `.env`, then paste your API key into `FAST_API_KEY` and `HEAVY_API_KEY`. A free key from Groq works for both. Any OpenAI-compatible provider also works.
 5. Start the app: `streamlit run app.py`
 
-The first run downloads a small embedding model (about 90 MB). After that everything runs locally.
+The first request needing semantic classification can download an embedding model (about 90 MB). Embeddings run on your device, but uncached prompts still go to the configured model endpoint. Explicitly selecting a tier or reusing an exact match bypasses the embedding model.
 
 Check the **Setup status** section in the sidebar. Two green boxes mean you are ready.
 

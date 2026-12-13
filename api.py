@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from src.config import MAX_PROMPT_CHARS, get_api_access_token, is_api_token_ready
 from src.service import RouterService
 
-ERROR_STATUS = {"validation": 400, "rate_limit": 429, "llm": 502}
+ERROR_STATUS = {"validation": 400, "rate_limit": 429, "llm": 502, "embedding": 503}
 
 app = FastAPI(title="LLM Cost Router API", version="2.0.0")
 

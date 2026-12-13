@@ -41,7 +41,7 @@ Set `FAST_OUTPUT_TOKEN_LIMIT` (default 192) and `HEAVY_OUTPUT_TOKEN_LIMIT` (defa
 
 ## Quick start
 
-Use Python 3.12 (the CI runtime). The local embedding model can download on first use; live Fast and Heavy requests need the endpoints and credentials you configure.
+Use Python 3.12 (the CI runtime). The local embedding model loads lazily on the first request that needs semantic classification. Starting the service, reading metrics, reusing an exact cached answer, and routing explicitly do not require it. Live provider requests still need the endpoints and credentials you configure.
 
 ```bash
 git clone https://github.com/rriyansh/llm-cost-router.git
