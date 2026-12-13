@@ -1,3 +1,5 @@
+import hashlib
+import json
 import time
 
 from src.cache import SemanticCache
@@ -69,6 +71,15 @@ def get_setup_status():
     return status
 
 
+def cache_scope():
+    # This workbench has one authenticated operator. A profile change must not
+    # return a response produced by a different provider, model or token cap.
+    fields = ("base_url", "model", "output_token_limit")
+    configs = [get_model_config(route) for route in PREFIXES]
+    profile = ["exact-first-v1", [tuple(config[key] for key in fields) for config in configs]]
+    return hashlib.sha256(json.dumps(profile, ensure_ascii=True).encode()).hexdigest()
+
+
 class RouterService:
     def __init__(self, embedder=None, cache=None, stats=None, limiter=None):
         if embedder is None:
@@ -106,16 +117,22 @@ class RouterService:
             return fail(result, "rate_limit", str(error))
 
         start_time = time.perf_counter()
-        embedding = self.embedder.embed(clean)
         result["sensitive"] = find_sensitive_data(clean)
-
+        cache_allowed = use_cache and force_route is None and not result["sensitive"]
         cached_text = None
         similarity = 0.0
         matched_prompt = ""
-        if use_cache:
-            cached_text, similarity, matched_prompt = self.cache.search(
-                embedding, threshold
-            )
+        embedding = None
+        if cache_allowed:
+            scope = cache_scope()
+            cached_text, _ = self.cache.search_exact(clean, scope)
+            if cached_text is not None:
+                similarity, matched_prompt = 1.0, clean
+            elif threshold is not None:
+                embedding = self.embedder.embed(clean)
+                cached_text, similarity, matched_prompt = self.cache.search(
+                    embedding, threshold, scope=scope
+                )
         result["similarity"] = similarity
 
         if cached_text is not None:
@@ -130,6 +147,8 @@ class RouterService:
             result["matched_prompt"] = matched_prompt
         else:
             if force_route is None:
+                if embedding is None:
+                    embedding = self.embedder.embed(clean)
                 route, score, reasons = self.router.classify(clean, embedding)
             else:
                 route = force_route
@@ -145,8 +164,8 @@ class RouterService:
             input_tokens = llm_result["input_tokens"]
             output_tokens = llm_result["output_tokens"]
             spent = llm_result["cost"]
-            if use_cache and len(result["sensitive"]) == 0:
-                self.cache.add(clean, embedding, text, route)
+            if cache_allowed and not find_sensitive_data(text):
+                self.cache.add(clean, embedding, text, route, scope=scope)
                 result["stored_in_cache"] = True
 
         latency = time.perf_counter() - start_time
