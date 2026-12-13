@@ -427,6 +427,22 @@ class ServiceTests(unittest.TestCase):
         self.assertGreater(result["output_tokens"], 0)
         self.assertEqual(self.service.stats.summary()["partially_reported_calls"], 1)
 
+    def test_cold_service_serves_exact_cache_and_forced_route_without_loading_embeddings(self):
+        prompt = "What is the capital of France?"
+        response = FakeResponse(200, good_body("Paris"))
+        with mock.patch("src.llm_client.requests.post", return_value=response) as post:
+            self.service.handle(prompt)
+            with mock.patch("src.service.create_local_embedder", side_effect=RuntimeError("secret local path")) as load:
+                cold = RouterService(cache=self.service.cache, stats=self.service.stats, limiter=self.service.limiter)
+                self.assertEqual(cold.handle(prompt)["route"], "cache")
+                self.assertEqual(cold.handle("Force a short answer", force_route="simple")["route"], "simple")
+                load.assert_not_called()
+                miss = cold.handle("A new unforced query")
+                load.assert_called_once()
+                self.assertEqual(miss["error_type"], "embedding")
+                self.assertNotIn("secret local path", miss["error"])
+        self.assertEqual(post.call_count, 2)
+
     def test_cache_can_be_turned_off(self):
         response = FakeResponse(200, good_body("Paris"))
         with mock.patch("src.llm_client.requests.post", return_value=response) as post:
