@@ -340,6 +340,37 @@ class ServiceTests(unittest.TestCase):
         self.assertGreater(second["saved"], 0)
         self.assertEqual(self.service.stats.summary()["cache_hits"], 1)
 
+    def test_exact_hit_skips_embeddings_and_model(self):
+        response = FakeResponse(200, good_body("Paris"))
+        with mock.patch("src.llm_client.requests.post", return_value=response) as post:
+            self.service.handle("What is the capital of France?")
+            with mock.patch.object(self.service.embedder, "embed", side_effect=AssertionError("unexpected embedding")):
+                self.assertEqual(self.service.handle("What is the capital of France?")["route"], "cache")
+        self.assertEqual(post.call_count, 1)
+
+    def test_expired_forced_and_model_changed_requests_go_upstream(self):
+        prompt = "What is the capital of France?"
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(200, good_body("Paris"))) as post:
+            self.service.handle(prompt)
+            self.assertEqual(self.service.handle(prompt, force_route="complex")["route"], "complex")
+            with mock.patch.dict(os.environ, {"FAST_MODEL": "another-model"}):
+                self.assertNotEqual(self.service.handle(prompt)["route"], "cache")
+            for i in range(len(self.service.cache.created)):
+                self.service.cache.created[i] = 0
+            self.assertNotEqual(self.service.handle(prompt)["route"], "cache")
+        self.assertEqual(post.call_count, 4)
+
+    def test_semantic_is_opt_in_and_sensitive_bypasses_cache(self):
+        prompt = "What is the capital of France?"
+        other = "What is the capital of France, please?"
+        sensitive = "Send Paris to user@example.com"
+        with mock.patch("src.llm_client.requests.post", return_value=FakeResponse(200, good_body("Paris"))) as post:
+            self.service.handle(prompt)
+            self.assertEqual(self.service.handle(other, threshold=.1)["route"], "cache")
+            self.assertNotEqual(self.service.handle(other)["route"], "cache")
+            self.assertNotEqual(self.service.handle(sensitive, threshold=0)["route"], "cache")
+        self.assertEqual(post.call_count, 3)
+
     def test_cache_can_be_turned_off(self):
         response = FakeResponse(200, good_body("Paris"))
         with mock.patch("src.llm_client.requests.post", return_value=response) as post:
