@@ -1,7 +1,7 @@
 # Injected embeddings and model responses keep this suite free of Torch/model downloads.
 fastapi>=0.166.0,<1
 httpx>=0.27,<1
-numpy>=1.26,<3
+numpy>=2.5.5,<3
 pydantic>=2.14.4,<3
 python-dotenv>=1.0,<2
 requests>=2.31,<3
