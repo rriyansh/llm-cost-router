@@ -50,6 +50,12 @@ def empty_result():
         "output_tokens": 0,
         "sensitive": [],
         "stored_in_cache": False,
+        "provider_attempts": 0,
+        "reported_input_tokens": None,
+        "reported_output_tokens": None,
+        "usage_source": "none",
+        "truncated": False,
+        "cost_basis": "configured_prices",
     }
 
 
@@ -99,22 +105,31 @@ class RouterService:
         self.router = QueryRouter(embedder.embed)
 
     def handle(self, prompt, force_route=None, threshold=None, use_cache=True):
+        for event, result in self.stream(prompt, force_route, threshold, use_cache):
+            if event == "result":
+                return result
+
+    def stream(self, prompt, force_route=None, threshold=None, use_cache=True):
         result = empty_result()
 
         try:
             clean = validate_prompt(prompt)
         except ValidationError as error:
-            return fail(result, "validation", str(error))
+            yield "result", fail(result, "validation", str(error))
+            return
 
         if force_route is not None and force_route not in VALID_FORCE_ROUTES:
-            return fail(result, "validation", "force_route must be 'simple' or 'complex'.")
+            yield "result", fail(result, "validation", "force_route must be 'simple' or 'complex'.")
+            return
         if threshold is not None and not 0.0 <= threshold <= 1.0:
-            return fail(result, "validation", "threshold must be between 0 and 1.")
+            yield "result", fail(result, "validation", "threshold must be between 0 and 1.")
+            return
 
         try:
             self.limiter.check()
         except RateLimitError as error:
-            return fail(result, "rate_limit", str(error))
+            yield "result", fail(result, "rate_limit", str(error))
+            return
 
         start_time = time.perf_counter()
         result["sensitive"] = find_sensitive_data(clean)
@@ -138,13 +153,16 @@ class RouterService:
         if cached_text is not None:
             route = "cache"
             score = None
-            reasons = ["A very similar question was answered before, so no model was called."]
+            reasons = [
+                "Exact prompt reused without an embedding or provider call." if matched_prompt == clean
+                else "Opt-in semantic match reused without a provider call."
+            ]
             text = cached_text
             model = "-"
-            input_tokens = estimate_tokens(clean)
-            output_tokens = estimate_tokens(cached_text)
+            input_tokens = output_tokens = 0
             spent = 0.0
             result["matched_prompt"] = matched_prompt
+            yield "decision", {"route": route, "score": score, "reasons": reasons}
         else:
             if force_route is None:
                 if embedding is None:
@@ -154,23 +172,39 @@ class RouterService:
                 route = force_route
                 score = None
                 reasons = ["The route was chosen manually in the settings."]
+            yield "decision", {"route": route, "score": score, "reasons": reasons}
             try:
                 llm_result = call_llm(clean, route)
             except LLMError as error:
-                self.stats.record_error()
-                return fail(result, "llm", str(error))
+                result["provider_attempts"] = error.provider_attempts
+                self.stats.record_error(error.provider_attempts)
+                yield "result", fail(result, "llm", str(error))
+                return
             text = llm_result["text"]
             model = llm_result["model"]
             input_tokens = llm_result["input_tokens"]
             output_tokens = llm_result["output_tokens"]
             spent = llm_result["cost"]
-            if cache_allowed and not find_sensitive_data(text):
+            for key in ("provider_attempts", "reported_input_tokens", "reported_output_tokens", "usage_source", "truncated"):
+                result[key] = llm_result[key]
+            if cache_allowed and not result["truncated"] and not find_sensitive_data(text):
                 self.cache.add(clean, embedding, text, route, scope=scope)
                 result["stored_in_cache"] = True
 
         latency = time.perf_counter() - start_time
-        saved = calculate_saved(route, input_tokens, output_tokens)
-        self.stats.record(route, saved, spent, latency)
+        # A same-token heavy-tier comparison is a modelled baseline, not an
+        # invoice. Cached requests incur zero provider tokens; use local text
+        # estimates only for that hypothetical baseline.
+        baseline_input = estimate_tokens(clean) if route == "cache" else input_tokens
+        baseline_output = estimate_tokens(text) if route == "cache" else output_tokens
+        saved = calculate_saved(route, baseline_input, baseline_output)
+        self.stats.record(
+            route, saved, spent, latency,
+            provider_attempts=result["provider_attempts"],
+            reported_input=result["reported_input_tokens"],
+            reported_output=result["reported_output_tokens"],
+            usage_source=result["usage_source"],
+        )
 
         result["route"] = route
         result["label"] = LABELS[route]
@@ -183,4 +217,4 @@ class RouterService:
         result["spent"] = spent
         result["input_tokens"] = input_tokens
         result["output_tokens"] = output_tokens
-        return result
+        yield "result", result

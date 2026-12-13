@@ -68,6 +68,9 @@ def get_model_config(route):
     defaults = MODEL_DEFAULTS[route]
     base_url = os.getenv(prefix + "_BASE_URL", "").strip() or defaults["base_url"]
     model = os.getenv(prefix + "_MODEL", "").strip() or defaults["model"]
+    # A small answer budget is useful on fast factual prompts; explicit legacy
+    # OUTPUT_TOKEN_LIMIT keeps its existing meaning (including 0 = provider default).
+    limit = read_int("OUTPUT_TOKEN_LIMIT", 192 if route == "simple" else 0)
     return {
         "prefix": prefix,
         "api_key": os.getenv(prefix + "_API_KEY", "").strip(),
@@ -75,7 +78,7 @@ def get_model_config(route):
         "model": model,
         "input_price": read_float(prefix + "_INPUT_PRICE", defaults["input_price"]),
         "output_price": read_float(prefix + "_OUTPUT_PRICE", defaults["output_price"]),
-        "output_token_limit": read_int("OUTPUT_TOKEN_LIMIT", 0),
+        "output_token_limit": read_int(prefix + "_OUTPUT_TOKEN_LIMIT", limit),
     }
 
 

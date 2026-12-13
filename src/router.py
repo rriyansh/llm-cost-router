@@ -65,6 +65,12 @@ SIMPLE_STARTS = [
 ]
 
 COMPLEX_SCORE_NEEDED = 2
+SPECIALIZED = re.compile(
+    r"\b(?:medical|diagnos(?:is|e)|dosage|legal advice|investment advice|"
+    r"production incident|security incident|code review|detailed|long-form)\b", re.I
+)
+QUICK_TASK = re.compile(r"^(?:hi|hello|hey|thanks)[.!? ]*$|^(?:give me a synonym|capital of)\b", re.I)
+
 
 
 class QueryRouter:
@@ -97,7 +103,7 @@ class QueryRouter:
         padded = " " + " ".join(cleaned.split()) + " "
         found_keywords = []
         for keyword in COMPLEX_KEYWORDS:
-            if " " + keyword in padded:
+            if " " + keyword + " " in padded:
                 found_keywords.append(keyword)
         if len(found_keywords) > 0:
             points = min(len(found_keywords), 3)
@@ -130,10 +136,21 @@ class QueryRouter:
             score -= 1
             reasons.append("Meaning is closer to the simple examples: -1")
 
-        if score >= COMPLEX_SCORE_NEEDED:
+        # Short isn't the same as cheap: an ambiguous or sensitive specialized
+        # prompt stays on the stronger tier. Keep obvious lookups and greetings fast.
+        likely_quick = bool(QUICK_TASK.search(prompt)) or any(
+            lower_prompt == start or lower_prompt.startswith(start + " ") for start in SIMPLE_STARTS
+        )
+        if "```" in prompt or SPECIALIZED.search(prompt):
             route = "complex"
-        else:
+            reasons.append("Explicit code or specialist context: keep the stronger tier.")
+        elif score >= COMPLEX_SCORE_NEEDED:
+            route = "complex"
+        elif word_count <= 20 and (likely_quick or difference < -0.1):
             route = "simple"
+        else:
+            route = "complex"
+            reasons.append("No clear quick-task signal: keep the stronger tier.")
         reasons.append(
             f"Final score {score} (complex needs {COMPLEX_SCORE_NEEDED} or more)"
         )

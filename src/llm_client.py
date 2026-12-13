@@ -15,7 +15,9 @@ RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 
 
 class LLMError(Exception):
-    pass
+    def __init__(self, message, provider_attempts=0):
+        super().__init__(message)
+        self.provider_attempts = provider_attempts
 
 
 def estimate_tokens(text):
@@ -75,6 +77,7 @@ def read_text(data):
 def send_request(url, headers, payload, secrets):
     last_error = "unknown error"
     for attempt in range(MAX_RETRIES + 1):
+        attempts = attempt + 1
         try:
             response = requests.post(
                 url,
@@ -94,21 +97,21 @@ def send_request(url, headers, payload, secrets):
             continue
 
         if response.status_code in (401, 403):
-            raise LLMError("The API key was rejected. Check your key in the .env file.")
+            raise LLMError("The API key was rejected. Check your key in the .env file.", attempts)
 
         if response.status_code >= 400:
             message = read_error_message(response, secrets)
-            raise LLMError(f"API error {response.status_code}: {message}")
+            raise LLMError(f"API error {response.status_code}: {message}", attempts)
 
         try:
             body = response.json()
         except ValueError:
-            raise LLMError("The API did not return valid JSON.")
+            raise LLMError("The API did not return valid JSON.", attempts)
         if not isinstance(body, dict):
-            raise LLMError("Unexpected API response format.")
-        return body
+            raise LLMError("Unexpected API response format.", attempts)
+        return body, attempts
 
-    raise LLMError("The API request failed after several tries: " + last_error)
+    raise LLMError("The API request failed after several tries: " + last_error, attempts)
 
 
 def call_llm(prompt, route):
@@ -138,18 +141,27 @@ def call_llm(prompt, route):
     if config["output_token_limit"] > 0:
         payload["max_tokens"] = config["output_token_limit"]
 
-    data = send_request(url, headers, payload, [config["api_key"]])
-    text = read_text(data)
+    data, attempts = send_request(url, headers, payload, [config["api_key"]])
+    try:
+        text = read_text(data)
+    except LLMError as error:
+        raise LLMError(str(error), attempts) from error
     if text.strip() == "":
         raise LLMError(
-            "The model returned an empty answer. Try again, or raise OUTPUT_TOKEN_LIMIT."
+            "The model returned an empty answer. Try again, or raise the tier output token limit.", attempts
         )
 
     usage = data.get("usage")
     if not isinstance(usage, dict):
         usage = {}
-    input_tokens = read_count(usage.get("prompt_tokens"), estimate_tokens(prompt))
-    output_tokens = read_count(usage.get("completion_tokens"), estimate_tokens(text))
+    reported_input_tokens = read_count(usage.get("prompt_tokens"), None)
+    reported_output_tokens = read_count(usage.get("completion_tokens"), None)
+    input_tokens = (
+        reported_input_tokens if reported_input_tokens is not None else estimate_tokens(prompt)
+    )
+    output_tokens = (
+        reported_output_tokens if reported_output_tokens is not None else estimate_tokens(text)
+    )
     cost = calculate_cost(route, input_tokens, output_tokens)
 
     return {
@@ -158,4 +170,13 @@ def call_llm(prompt, route):
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cost": cost,
+        "reported_input_tokens": reported_input_tokens,
+        "reported_output_tokens": reported_output_tokens,
+        "usage_source": (
+            "provider" if None not in (reported_input_tokens, reported_output_tokens)
+            else "estimated" if reported_input_tokens is None and reported_output_tokens is None
+            else "mixed"
+        ),
+        "provider_attempts": attempts,
+        "truncated": data["choices"][0].get("finish_reason") == "length",
     }
