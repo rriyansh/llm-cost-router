@@ -263,6 +263,17 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(result["input_tokens"], 100)
         self.assertEqual(result["output_tokens"], 50)
 
+    def test_non_text_content_is_rejected_without_losing_usage(self):
+        for content in ({"text": "not a string"}, ["not a string"], 0, False):
+            with self.subTest(content=content):
+                response = FakeResponse(200, good_body(content))
+                with mock.patch("src.llm_client.requests.post", return_value=response) as post:
+                    with self.assertRaisesRegex(LLMError, "Unexpected API response format") as raised:
+                        llm_client.call_llm("hello", "simple")
+                post.assert_called_once()
+                self.assertEqual(raised.exception.reported_input, 10)
+                self.assertEqual(raised.exception.reported_output, 20)
+
     def test_missing_key(self):
         with mock.patch.dict(os.environ, {"FAST_API_KEY": ""}):
             with self.assertRaises(LLMError):

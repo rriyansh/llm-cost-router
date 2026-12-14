@@ -75,7 +75,9 @@ def read_text(data):
         raise LLMError("Unexpected API response format.")
     if content is None:
         return ""
-    return str(content)
+    if not isinstance(content, str):
+        raise LLMError("Unexpected API response format.")
+    return content
 
 
 def send_request(url, headers, payload, secrets):
