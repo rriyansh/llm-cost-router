@@ -82,6 +82,17 @@ Start `python -m uvicorn api:app --host 127.0.0.1 --port 8000` after setting a l
 | `POST /v1/route/stream` | Same request, with server-sent `decision` followed by `result` or `route_error`. The decision arrives before the provider answer, not a token-by-token stream. |
 | `GET /v1/stats` | Read provider attempts, reported tokens, estimated spend and routing totals; requires a bearer token. |
 
+### Verify each layer before sending a provider request
+
+1. Call `GET /health` first. This confirms the API process responds, not that
+   either configured model can authenticate or generate.
+2. Run the offline tests below to check the bearer-token gate, exact cache
+   reuse, and the order of streaming events with a fixture. This does not
+   consume provider tokens or validate provider credentials.
+3. Only then try a non-sensitive live prompt. Compare the route event with the
+   final result or `route_error`: the early decision tells you which tier was
+   selected, not whether the provider accepted or completed the request.
+
 ## Preview one request locally
 
 Start the API as shown above and put the same configured token in the current terminal's `API_ACCESS_TOKEN` environment variable. Use a non-sensitive prompt on a test account: this request disables the cache and can incur a provider charge.
