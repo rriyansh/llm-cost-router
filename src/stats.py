@@ -1,3 +1,4 @@
+import math
 import threading
 
 from src.config import STATS_FILE
@@ -37,8 +38,14 @@ class StatsTracker:
         for key in self.data:
             value = stored.get(key)
             is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
-            if is_number and value >= 0:
-                self.data[key] = value
+            if not is_number or value < 0:
+                continue
+            try:
+                if math.isfinite(value):
+                    self.data[key] = value
+            except OverflowError:
+                # Persisted arbitrary-size integers may not fit in a float.
+                continue
 
     def save(self):
         return write_json_safely(self.file_path, self.data)

@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import tempfile
 import unittest
@@ -218,6 +219,36 @@ class StatsTests(unittest.TestCase):
             self.assertEqual(reloaded.summary()["total_requests"], 2)
             reloaded.reset()
             self.assertEqual(reloaded.summary()["total_requests"], 0)
+
+
+    def test_reload_ignores_unrepresentable_stats_and_keeps_valid_fields(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "stats.json")
+            with open(path, "w", encoding="utf-8") as snapshot:
+                snapshot.write(
+                    '{"total_requests": 4, "cache_hits": 1, "errors": 2, '
+                    '"total_saved": 0.75, "total_spent": 1e999, "total_latency": NaN, '
+                    '"provider_attempts": ' + ("9" * 400) + '}'
+                )
+
+            stats = StatsTracker(file_path=path)
+            summary = stats.summary()
+            self.assertEqual(summary["total_requests"], 4)
+            self.assertEqual(summary["hit_rate"], 25.0)
+            self.assertEqual(summary["errors"], 2)
+            self.assertEqual(summary["total_saved"], 0.75)
+            self.assertEqual(summary["total_spent"], 0.0)
+            self.assertEqual(summary["average_latency"], 0.0)
+            self.assertEqual(summary["provider_attempts"], 0)
+            json.dumps(summary, allow_nan=False)
+
+            stats.record("simple", 0.25, 0.5, 1.0, provider_attempts=1)
+            reloaded = StatsTracker(file_path=path).summary()
+            self.assertEqual(reloaded["total_requests"], 5)
+            self.assertEqual(reloaded["total_saved"], 1.0)
+            self.assertEqual(reloaded["total_spent"], 0.5)
+            self.assertEqual(reloaded["provider_attempts"], 1)
+            json.dumps(reloaded, allow_nan=False)
 
 
 class RouterTests(unittest.TestCase):
