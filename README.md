@@ -57,6 +57,10 @@ Open http://127.0.0.1:8501/. For API instead, run `python -m uvicorn api:app --h
 
 Use Python 3.12 (the CI runtime). The local embedding model loads lazily on the first request that needs semantic classification. Starting the service, reading metrics, reusing an exact cached answer, and routing explicitly do not require it. Live provider requests still need the endpoints and credentials you configure.
 
+Cache and statistics snapshots in `data/` are best-effort. Keep that directory
+writable to retain updates across restarts. If a snapshot cannot be written,
+the router continues with its in-memory state.
+
 ```bash
 git clone https://github.com/rriyansh/llm-cost-router.git
 cd llm-cost-router
