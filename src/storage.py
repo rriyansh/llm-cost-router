@@ -4,18 +4,25 @@ import tempfile
 
 
 def write_json_safely(file_path, data):
-    directory = os.path.dirname(file_path)
-    os.makedirs(directory, exist_ok=True)
-    file_descriptor, temp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")
+    directory = os.path.dirname(file_path) or "."
+    temp_path = None
     try:
-        with os.fdopen(file_descriptor, "w", encoding="utf-8") as file:
+        os.makedirs(directory, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False
+        ) as file:
+            temp_path = file.name
             json.dump(data, file)
         os.replace(temp_path, file_path)
+        return True
     except (OSError, TypeError, ValueError):
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                # Cleanup can fail for the same reason that the write failed.
+                pass
         return False
-    return True
 
 
 def read_json_file(file_path):
