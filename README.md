@@ -53,7 +53,7 @@ python -m streamlit run app.py --server.address 127.0.0.1
 
 Open http://127.0.0.1:8501/. For API instead, run `python -m uvicorn api:app --host 127.0.0.1 --port 8000` and check `curl --fail --silent --show-error http://127.0.0.1:8000/health`. Protected routes need a non-placeholder random `API_ACCESS_TOKEN`; live inference needs the model endpoint credentials in `.env.example`. The Streamlit UI calls the router in-process, not the HTTP API. Both processes write the same local JSON stores, so do not run them concurrently in a single checkout.
 
-### Before the first live request
+## Quick start
 
 Use Python 3.12 (the CI runtime). The local embedding model loads lazily on the first request that needs semantic classification. Starting the service, reading metrics, reusing an exact cached answer, and routing explicitly do not require it. Live provider requests still need the endpoints and credentials you configure.
 
