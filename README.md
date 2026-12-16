@@ -4,6 +4,17 @@ A local Python router that skips repeat provider calls, routes clear quick tasks
 
 [Portfolio case study and motion preview](https://iamreyansh.online/projects/llm-cost-router) · [Detailed setup guide](guide.md)
 
+## Technology stack
+
+| Layer | Implementation |
+| --- | --- |
+| Interfaces | Python 3.12, Streamlit and FastAPI/Uvicorn. Streamlit calls the router in process; the standalone HTTP API exposes its own authenticated routes. |
+| Routing and reuse | [The routing service](src/service.py) combines exact-cache checks and fast/heavy model selection. Sentence Transformers and NumPy support local embeddings; semantic cache reuse is opt-in. |
+| Persistence | [The cache](src/cache.py) and usage statistics use local JSON stores. The app assumes one trusted operator; do not run both interfaces concurrently in the same checkout. |
+| Model calls | You supply the fast and heavy endpoints and credentials. The selected endpoint receives uncached prompts on live calls; provider-reported tokens are distinguished from estimates. |
+
+See [Python dependencies](requirements.txt) for the runtime installation.
+
 ## Architecture preview
 
 ![Validated requests check an exact cache first. A hit reuses an answer; a miss or bypass selects the fast or heavy model.](docs/architecture.svg)
