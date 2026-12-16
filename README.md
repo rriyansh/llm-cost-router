@@ -61,16 +61,6 @@ Cache and statistics snapshots in `data/` are best-effort. Keep that directory
 writable to retain updates across restarts. If a snapshot cannot be written,
 the router continues with its in-memory state.
 
-```bash
-git clone https://github.com/rriyansh/llm-cost-router.git
-cd llm-cost-router
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-[ -f .env ] || cp .env.example .env
-python -m streamlit run app.py
-```
-
 On Windows, activate with `.venv\Scripts\activate` and copy `.env.example` only if you don't already have a configuration. Configure both model endpoints, model names and API keys in your local environment before trying live model routing. Set the price inputs for your model contracts if you want meaningful estimates. Never commit real credentials.
 
 Before sending a live request, verify that both model endpoints and model names are correct. To check the routing and cache logic without provider credentials or embedding downloads, run the [offline tests](#project-map-and-tests) instead.
@@ -109,7 +99,17 @@ curl --fail-with-body --silent --show-error \
   -d '{"prompt":"Explain semantic caching in one sentence.","force_route":"simple","use_cache":false}'
 ```
 
-For live route progress, add `-N` to curl and use `/v1/route/stream`. A JSON request may set `semantic_threshold` from 0.90–1.00 to opt into approximate reuse. Observe `provider_attempts`, `reported_input_tokens`, `reported_output_tokens`, and `usage_source`: `provider`, `mixed`, `estimated`, or `none` (cache hit). A cache hit consumes zero provider tokens; unavailable provider counts are not added to the reported totals.
+To see the streaming contract, use the same test token and a non-sensitive prompt. This example can also make a live provider request:
+
+```bash
+curl --no-buffer --fail-with-body --silent --show-error \
+  http://127.0.0.1:8000/v1/route/stream \
+  -H "Authorization: Bearer ${API_ACCESS_TOKEN:?Set your test API token}" \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt":"Explain semantic caching in one sentence.","force_route":"simple","use_cache":false}'
+```
+
+Watch for `event: decision`, then `event: result` or `event: route_error`. A streaming request can open with HTTP 200 and still finish with `route_error`; consumers must check the final event. A JSON request may set `semantic_threshold` from 0.90–1.00 to opt into approximate reuse. Observe `provider_attempts`, `reported_input_tokens`, `reported_output_tokens`, and `usage_source`: `provider`, `mixed`, `estimated`, or `none` (cache hit). A cache hit consumes zero provider tokens; unavailable provider counts are not added to the reported totals.
 
 Costs use configured prices. Savings compare against an estimated all-heavy path; neither number is a bill. Retries count as attempts. Connection timeouts and eligible HTTP responses can be retried. Read timeouts and ambiguous disconnects are not automatically retried because the provider may already have accepted the generation request. Any unreported token usage remains unknown. Failed completions that include valid usage (for example, an empty answer after exhausting the output budget) still contribute their reported tokens and configured-price cost to totals. Stats expose `failed_reported_usage_calls` separately; missing failed counts and unreported retry usage are left unknown. No failed response is cached or counted as a completed route.
 
