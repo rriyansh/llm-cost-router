@@ -7,6 +7,8 @@ from src.service import RouterService, get_setup_status
 
 st.set_page_config(page_title="LLM Cost Router", page_icon="💸")
 
+SESSION_HISTORY_LIMIT = 10
+
 ROUTE_MODES = {
     "Auto (recommended)": None,
     "Always Fast model": "simple",
@@ -44,6 +46,7 @@ def init_state():
     defaults = {
         "prompt_box": "",
         "history": [],
+        "session_request_count": 0,
         "last_result": None,
         "confirm_clear_cache": False,
         "confirm_reset_stats": False,
@@ -62,9 +65,14 @@ def clear_cache_action():
     st.session_state.confirm_clear_cache = False
 
 
+def clear_session_history():
+    st.session_state.history = []
+    st.session_state.session_request_count = 0
+
+
 def reset_stats_action():
     service.stats.reset()
-    st.session_state.history = []
+    clear_session_history()
     st.session_state.last_result = None
     st.session_state.confirm_reset_stats = False
 
@@ -195,14 +203,17 @@ with chat_tab:
             st.error(result["error"])
         else:
             st.session_state.last_result = result
+            st.session_state.session_request_count += 1
             st.session_state.history.append(
                 {
-                    "Prompt": st.session_state.prompt_box.strip()[:60],
-                    "Result": result["label"],
+                    "Request": st.session_state.session_request_count,
+                    "Route": result["label"],
                     "Latency (s)": f"{result['latency']:.2f}",
+                    "Spent ($)": f"{result['spent']:.6f}",
                     "Saved ($)": f"{result['saved']:.6f}",
                 }
             )
+            del st.session_state.history[:-SESSION_HISTORY_LIMIT]
 
     if st.session_state.last_result is not None:
         show_result(st.session_state.last_result)
@@ -240,11 +251,17 @@ with dashboard_tab:
     )
     st.bar_chart(chart_data)
 
-    st.subheader("This session")
+    st.subheader("Recent requests in this session")
+    st.caption(f"Last {SESSION_HISTORY_LIMIT} successful requests. Prompt text is not included.")
     if len(st.session_state.history) == 0:
         st.write("No requests yet in this session.")
     else:
-        st.table(st.session_state.history[::-1][:10])
+        st.table(st.session_state.history[::-1])
+        st.button(
+            "Clear recent requests",
+            on_click=clear_session_history,
+            help="Clears only this session’s recent requests, not cache or saved statistics.",
+        )
 
     with st.expander("What is saved in the cache?"):
         cached_items = service.cache.list_items(20)
