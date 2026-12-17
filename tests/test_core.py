@@ -252,6 +252,14 @@ class StatsTests(unittest.TestCase):
 
 
 class RouterTests(unittest.TestCase):
+    def test_simple_prefix_scoring_uses_a_word_boundary(self):
+        embedding = np.array([1.0], dtype=np.float32)
+        router = QueryRouter(lambda _: embedding)
+        _, _, reasons = router.classify("  define cache  ", embedding)
+        self.assertTrue(any("Starts like a simple question" in reason for reason in reasons))
+        _, _, reasons = router.classify("defineX cache", embedding)
+        self.assertFalse(any("Starts like a simple question" in reason for reason in reasons))
+
     def setUp(self):
         self.embedder = FakeEmbedder()
         self.router = QueryRouter(self.embedder.embed)

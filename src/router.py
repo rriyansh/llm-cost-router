@@ -84,6 +84,7 @@ class QueryRouter:
         )
 
     def classify(self, prompt, embedding):
+        prompt = prompt.strip()
         lower_prompt = prompt.lower()
         word_count = len(lower_prompt.split())
         score = 0
@@ -120,7 +121,7 @@ class QueryRouter:
             reasons.append("Asks more than one question: +1")
 
         for start in SIMPLE_STARTS:
-            if lower_prompt.startswith(start):
+            if lower_prompt == start or lower_prompt.startswith(start + " "):
                 score -= 1
                 reasons.append(f"Starts like a simple question ('{start}'): -1")
                 break
