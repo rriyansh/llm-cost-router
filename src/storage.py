@@ -12,7 +12,7 @@ def write_json_safely(file_path, data):
             mode="w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False
         ) as file:
             temp_path = file.name
-            json.dump(data, file)
+            json.dump(data, file, allow_nan=False)
         os.replace(temp_path, file_path)
         return True
     except (OSError, TypeError, ValueError):

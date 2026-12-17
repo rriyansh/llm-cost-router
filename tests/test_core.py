@@ -252,6 +252,14 @@ class StatsTests(unittest.TestCase):
 
 
 class RouterTests(unittest.TestCase):
+    def test_simple_prefix_scoring_uses_a_word_boundary(self):
+        embedding = np.array([1.0], dtype=np.float32)
+        router = QueryRouter(lambda _: embedding)
+        _, _, reasons = router.classify("  define cache  ", embedding)
+        self.assertTrue(any("Starts like a simple question" in reason for reason in reasons))
+        _, _, reasons = router.classify("defineX cache", embedding)
+        self.assertFalse(any("Starts like a simple question" in reason for reason in reasons))
+
     def setUp(self):
         self.embedder = FakeEmbedder()
         self.router = QueryRouter(self.embedder.embed)
@@ -279,6 +287,16 @@ class RouterTests(unittest.TestCase):
 
 
 class LLMClientTests(unittest.TestCase):
+    def test_redirect_is_not_treated_as_completion_even_if_body_looks_valid(self):
+        with mock.patch.dict(os.environ, ENV), mock.patch(
+            "src.llm_client.requests.post", return_value=FakeResponse(307, good_body())
+        ) as post:
+            with self.assertRaisesRegex(LLMError, "redirected") as failure:
+                llm_client.call_llm("Hello", "simple")
+            self.assertEqual(failure.exception.provider_attempts, 1)
+            post.assert_called_once()
+            self.assertFalse(post.call_args.kwargs["allow_redirects"])
+
     def setUp(self):
         self.env = mock.patch.dict(os.environ, ENV)
         self.env.start()
