@@ -8,6 +8,14 @@ from src.storage import read_json_file, write_json_safely
 
 
 class StorageTests(unittest.TestCase):
+    def test_nonfinite_write_preserves_standard_json_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            self.assertTrue(write_json_safely(path, {"cost": 1.5}))
+            self.assertFalse(write_json_safely(path, {"cost": float("nan")}))
+            self.assertEqual(read_json_file(path), {"cost": 1.5})
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_relative_path_without_parent_round_trips(self):
         with tempfile.TemporaryDirectory() as directory:
             # Use a basename only, as supported by the cache/stats constructors.
