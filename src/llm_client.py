@@ -113,6 +113,9 @@ def send_request(url, headers, payload, secrets):
         if response.status_code in (401, 403):
             raise LLMError("The API key was rejected. Check your key in the .env file.", attempts)
 
+        if 300 <= response.status_code < 400:
+            raise LLMError("The provider redirected this request. Check the configured base URL.", attempts)
+
         if response.status_code >= 400:
             message = read_error_message(response, secrets)
             raise LLMError(f"API error {response.status_code}: {message}", attempts)

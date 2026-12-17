@@ -279,6 +279,16 @@ class RouterTests(unittest.TestCase):
 
 
 class LLMClientTests(unittest.TestCase):
+    def test_redirect_is_not_treated_as_completion_even_if_body_looks_valid(self):
+        with mock.patch.dict(os.environ, ENV), mock.patch(
+            "src.llm_client.requests.post", return_value=FakeResponse(307, good_body())
+        ) as post:
+            with self.assertRaisesRegex(LLMError, "redirected") as failure:
+                llm_client.call_llm("Hello", "simple")
+            self.assertEqual(failure.exception.provider_attempts, 1)
+            post.assert_called_once()
+            self.assertFalse(post.call_args.kwargs["allow_redirects"])
+
     def setUp(self):
         self.env = mock.patch.dict(os.environ, ENV)
         self.env.start()
