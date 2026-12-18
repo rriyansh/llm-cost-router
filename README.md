@@ -63,6 +63,14 @@ Cache and statistics snapshots in `data/` are best-effort. Keep that directory
 writable to retain updates across restarts. If a snapshot cannot be written,
 the router continues with its in-memory state.
 
+### Keep the cache local
+
+`data/cache_store.json` stores prompts and answers as plain JSON so exact and
+semantic matches can survive a restart. Keep it out of shared logs and support
+attachments. For a one-off API request you do not want stored or reused, set
+`"use_cache": false` when you send it. Clearing the Dashboard's recent-request
+list does not remove the persisted cache.
+
 On Windows, activate with `.venv\Scripts\activate` and copy `.env.example` only if you don't already have a configuration. Configure both model endpoints, model names and API keys in your local environment before trying live model routing. Set the price inputs for your model contracts if you want meaningful estimates. Never commit real credentials.
 
 Before sending a live request, verify that both model endpoints and model names are correct. To check the routing and cache logic without provider credentials or embedding downloads, run the [offline tests](#project-map-and-tests) instead.
