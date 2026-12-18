@@ -1,3 +1,4 @@
+import math
 import threading
 import time
 
@@ -155,16 +156,23 @@ class SemanticCache:
 
     def load(self):
         data = read_json_file(self.file_path)
-        if data is None:
+        if not isinstance(data, dict):
             return
         try:
-            prompts = list(data["prompts"])
-            responses = list(data["responses"])
-            routes = list(data["routes"])
-            created = [float(value) for value in data["created"]]
-            vectors = [np.array(item, dtype=np.float32) for item in data["embeddings"]]
-            scopes = list(data.get("scopes", [None] * len(prompts)))
-        except (KeyError, TypeError, ValueError):
+            prompts, responses, routes, created, embeddings = (
+                data[key] for key in ("prompts", "responses", "routes", "created", "embeddings")
+            )
+            if not all(isinstance(column, list) for column in (prompts, responses, routes, created, embeddings)):
+                return
+            scopes = data.get("scopes", [None] * len(prompts))
+            if not isinstance(scopes, list):
+                return
+            if not all(isinstance(value, str) for column in (prompts, responses, routes) for value in column):
+                return
+            if not all(type(value) in (int, float) and math.isfinite(value) for value in created):
+                return
+            vectors = [np.array(item, dtype=np.float32) for item in embeddings]
+        except (KeyError, TypeError, ValueError, OverflowError):
             return
         sizes = {len(prompts), len(responses), len(routes), len(created), len(vectors), len(scopes)}
         if len(sizes) != 1:

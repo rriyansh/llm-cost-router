@@ -199,6 +199,20 @@ class CacheTests(unittest.TestCase):
         cache = SemanticCache(file_path=self.path)
         self.assertEqual(cache.size(), 0)
 
+    def test_malformed_persisted_cache_is_ignored_before_use(self):
+        valid = {
+            "prompts": ["question"], "responses": ["answer"], "routes": ["simple"],
+            "created": [4_102_444_800], "embeddings": [[1.0]], "scopes": [None],
+        }
+        for field, value in (
+            ("prompts", [1]), ("routes", [{}]), ("responses", "a"),
+            ("scopes", {"key": None}), ("created", ["NaN"]), ("created", [10**400]),
+        ):
+            with self.subTest(field=field, value=value):
+                with open(self.path, "w", encoding="utf-8") as file:
+                    json.dump(dict(valid, **{field: value}), file)
+                self.assertEqual(SemanticCache(file_path=self.path).list_items(), [])
+
     def test_clear(self):
         cache = SemanticCache(file_path=self.path)
         cache.add("x y", self.embedder.embed("x y"), "R", "complex")
