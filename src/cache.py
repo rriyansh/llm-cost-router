@@ -170,9 +170,8 @@ class SemanticCache:
         if len(sizes) != 1:
             return
         if len(vectors) > 0:
-            first_shape = vectors[0].shape
             for vector in vectors:
-                if vector.ndim != 1 or vector.shape != first_shape or not np.isfinite(vector).all():
+                if vector.ndim != 1 or not np.isfinite(vector).all():
                     return
         with self.lock:
             self.prompts = prompts
